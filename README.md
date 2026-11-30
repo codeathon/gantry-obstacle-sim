@@ -70,3 +70,16 @@ PREY_ACE=1 PREY_ZABER=1 PYTHONPATH=src python -m simulation.web
 Same stack without the HUD: `python -m experiment.run --live`.
 
 Missing Ace/X-MCC falls back to the pointer delay model and `SimulatedGantry` so the loop still runs. `PREY_ACE_REQUIRE=1` / `PREY_ZABER_REQUIRE=1` fail instead. Optional `PYLON_SERIAL` selects the camera.
+
+## Ferret characterization
+
+Scripted toy stimuli + full-rate video capture + offline analysis that measure the ferret's top speed, acceleration, reaction latency, pursuit lead, lunge distance and reach, and write them to `ferret_profile.json` for the chase policy and its tests.
+
+```bash
+pip install -e ".[pylon,zaber,analysis]"
+PREY_ACE=1 PREY_ZABER=1 PYTHONPATH=src python -m characterize.run --protocol sprint_lure --max-speed 800
+PYTHONPATH=src python -m characterize.analyze captures/characterize/*/2026* --out ferret_profile.json
+PYTHONPATH=src python -m characterize.run --sim --protocol reversals --duration 60 --autostart   # no hardware
+```
+
+Protocols: `gantry_step`, `static_bait`, `sprint_lure`, `reversals`, `laps`, `random_walk`, `keepaway`. Session plan, file layout, accuracy and limits: [docs/ferret-characterization.md](docs/ferret-characterization.md).

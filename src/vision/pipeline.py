@@ -95,6 +95,15 @@ class TrackingPipeline:
 			y_px=y_px,
 		)
 
+	def px_to_mm(self, x_px: float, y_px: float) -> tuple[float, float]:
+		# Why: offline retracking must use the exact live px→mm mapping.
+		return self._px_to_mm(x_px, y_px)
+
+	def mm_to_px(self, x_mm: float, y_mm: float) -> tuple[float, float]:
+		# Why: recorder stores toy pixels so offline tracking can mask the toy.
+		px = self._prey_px((x_mm, y_mm))
+		return px if px is not None else (0.0, 0.0)
+
 	def _px_to_mm(self, x_px: float, y_px: float) -> tuple[float, float]:
 		if self._ground is None:
 			return x_px * self._gsd, y_px * self._gsd

@@ -22,8 +22,12 @@ class ChaseController:
 		height_mm: float = 1242.0,
 		period_ms: int = 20,
 		stale_ms: float = 80.0,
+		policy=None,
 	) -> None:
 		self._gantry = gantry
+		# Why: characterization protocols swap in scripted toy motion behind the
+		# same stale-stop / velocity path the keep-away hunt uses.
+		self._policy = policy or compute_chase_decision
 		self._cfg_src = cfg
 		self._cfg = cfg
 		self._bounds = bounds_from_size(width_mm, height_mm)
@@ -76,9 +80,7 @@ class ChaseController:
 
 	def _apply(self, frame: TrackingFrame) -> None:
 		t0 = time.perf_counter()
-		decision = compute_chase_decision(
-			frame, self._cfg, self._w, self._h, self._bounds
-		)
+		decision = self._policy(frame, self._cfg, self._w, self._h, self._bounds)
 		self.last_decision_ms = (time.perf_counter() - t0) * 1e3
 		self.last_decision = decision
 		if not decision.enable_motion:

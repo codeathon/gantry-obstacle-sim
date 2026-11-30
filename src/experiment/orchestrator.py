@@ -29,12 +29,13 @@ class Experiment:
 		period_ms: int = 20,
 		stale_ms: float = 80.0,
 		pipeline: TrackingPipeline | None = None,
+		policy=None,
 	) -> None:
 		self._gantry = gantry
 		self._grabber = grabber
 		self.trial = TrialStateMachine()
 		self.chase = ChaseController(
-			gantry, cfg, width_mm, height_mm, period_ms, stale_ms
+			gantry, cfg, width_mm, height_mm, period_ms, stale_ms, policy=policy
 		)
 		self._pipeline = pipeline or TrackingPipeline()
 		self._running = False
@@ -129,6 +130,19 @@ class Experiment:
 	def _prey_arena_xy(self) -> tuple[float, float]:
 		box = travel_box(self._gantry, self._fov_w, self._fov_h)
 		return gantry_to_arena(*self._gantry.get_xy(), box, self._fov_w, self._fov_h)
+
+	def prey_arena_xy(self) -> tuple[float, float]:
+		# Why: recorders need toy FOV mm without reaching into private helpers.
+		return self._prey_arena_xy()
+
+	@property
+	def fov_mm(self) -> tuple[float, float]:
+		# Why: live FOV can change in start(); recorders need the current one.
+		return self._fov_w, self._fov_h
+
+	@property
+	def pipeline(self) -> TrackingPipeline:
+		return self._pipeline
 
 	def run_live(self, duration_s: float = 0.0, auto_start: bool = True) -> None:
 		# Why: pylon-track chase_feed is a tight loop, not a disk dump.

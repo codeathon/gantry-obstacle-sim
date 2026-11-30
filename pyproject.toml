@@ -13,10 +13,14 @@ dependencies = [
 zaber = ["zaber-motion>=7.0"]
 pylon = ["pypylon>=3.0", "numpy>=1.26"]
 dev = ["pytest>=8.0"]
+# Why: offline retracking/analysis — OpenCV labelling + numpy; scipy is the fallback.
+analysis = ["numpy>=1.26", "opencv-python-headless>=4.8"]
 
 [project.scripts]
 prey-gantry-sim = "simulation.web.app:main"
 prey-gantry-grab = "experiment.grab_frames:main"
+prey-characterize = "characterize.run:main"
+prey-characterize-analyze = "characterize.analyze:main"
 
 [build-system]
 requires = ["setuptools>=69"]
