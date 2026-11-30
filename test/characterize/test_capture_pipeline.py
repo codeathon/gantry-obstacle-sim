@@ -144,3 +144,13 @@ def test_sim_rig_run_records_a_session(tmp_path):
 	assert meta["video_frames"] > 100
 	assert meta["telemetry_rows"] > 100
 	assert "start" in (d / "events.csv").read_text()
+
+
+def test_small_target_needs_lower_area_floor(tmp_path):
+	# Why: a Sphero Bolt (~73 mm ball) is below the ferret-sized default floor.
+	m = FerretModel(vmax_mm_s=900, amax_mm_s2=5000, reaction_s=0.1, lead_s=0.0, lunge_mm=400, stalk_mm_s=600,
+		body_len_mm=75, body_w_mm=73)
+	toy, ev = _shuttle(T=6.0)
+	d = write_session(tmp_path, m, toy, ev, 6.0, fps=90.0, gsd=4.14, w_px=480, h_px=300)
+	assert session_raw(d)["valid"].mean() < 0.05
+	assert session_raw(d, retrack_video=True, area_mm2=(1500.0, 120000.0))["valid"].mean() > 0.6

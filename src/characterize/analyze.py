@@ -30,7 +30,8 @@ def main(argv: list[str] | None = None) -> dict:
 	for s in args.sessions:
 		path = Path(s)
 		print(f"· {path}", file=sys.stderr)
-		raws.append(session_raw(path, retrack_video=args.retrack, window_s=args.window_ms / 1000.0))
+		raws.append(session_raw(path, retrack_video=args.retrack, window_s=args.window_ms / 1000.0,
+			area_mm2=(args.min_area_mm2, args.max_area_mm2)))
 	profile = build_profile(raws, args.contact_mm)
 	out = Path(args.out)
 	out.write_text(json.dumps(_clean(profile), indent=2))
@@ -47,15 +48,18 @@ def _parse(argv):
 	p.add_argument("--window-ms", type=float, default=80.0,
 		help="Savitzky–Golay window; 80 ms keeps 1 mm jitter under ~15%% of a 8 m/s² accel at 100–200 fps")
 	p.add_argument("--contact-mm", type=float, default=120.0)
+	p.add_argument("--min-area-mm2", type=float, default=6000.0,
+		help="smallest animal blob; ~2000 for a Sphero Bolt or a young kit")
+	p.add_argument("--max-area-mm2", type=float, default=120000.0)
 	return p.parse_args(argv)
 
 
-def load_track(session: Path, retrack_video: bool) -> tuple[dict, dict, str]:
+def load_track(session: Path, retrack_video: bool, area_mm2=(6000.0, 120000.0)) -> tuple[dict, dict, str]:
 	meta = json.loads((session / "meta.json").read_text())
 	tel = _read_csv(session / "telemetry.csv")
 	has_video = (session / "frames.u8").exists() and meta.get("video_frames", 0) > 0
 	if has_video and (retrack_video or not (session / "tracks.csv").exists()):
-		retrack(session)
+		retrack(session, min_area_mm2=area_mm2[0], max_area_mm2=area_mm2[1])
 	if has_video:
 		tr = _read_csv(session / "tracks.csv")
 		return meta, {
@@ -84,8 +88,9 @@ def _telemetry_track(tel: dict) -> dict:
 	}
 
 
-def session_raw(session: Path, retrack_video: bool = False, window_s: float = 0.08) -> dict:
-	meta, tr, source = load_track(session, retrack_video)
+def session_raw(session: Path, retrack_video: bool = False, window_s: float = 0.08,
+		area_mm2=(6000.0, 120000.0)) -> dict:
+	meta, tr, source = load_track(session, retrack_video, area_mm2)
 	nose = _nose_dist(tr)
 	# Why two tracks: accel needs the strict no-touch filter; velocity-only
 	# metrics (latency, pursuit lead) survive touching and need those frames.

@@ -69,14 +69,15 @@ def background_stack(frames, centre: int, span: int = 3000, samples: int = 61, t
 	return np.where(np.isfinite(clean), clean, bg).astype(np.uint8)
 
 
-def retrack(session: Path, chunk: int = 2000, thresh: float = 0.0) -> Path:
+def retrack(session: Path, chunk: int = 2000, thresh: float = 0.0,
+		min_area_mm2: float = 6000.0, max_area_mm2: float = 120000.0) -> Path:
 	meta, frames, idx = load_frames(session)
 	t = frame_times(idx)
 	tel = _read_csv(session / "telemetry.csv")
 	mm_per_px = float(meta["gsd_mm_per_px"]) * int(meta.get("video_bin", 1))
 	toy_px = _toy_px_at(tel, idx["host_ns"] * 1e-9, int(meta.get("video_bin", 1)))
 	mapper = _mm_mapper(meta)
-	tracker = _FrameTracker(mm_per_px, thresh)
+	tracker = _FrameTracker(mm_per_px, thresh, min_area_mm2, max_area_mm2)
 	out = session / "tracks.csv"
 	with open(out, "w", newline="") as f:
 		wr = csv.writer(f)
@@ -91,15 +92,17 @@ def retrack(session: Path, chunk: int = 2000, thresh: float = 0.0) -> Path:
 
 
 class _FrameTracker:
-	def __init__(self, mm_per_px: float, thresh: float) -> None:
+	def __init__(self, mm_per_px: float, thresh: float,
+			min_area_mm2: float = 6000.0, max_area_mm2: float = 120000.0) -> None:
 		self.mm_px = mm_per_px
 		self.thresh = thresh
 		self.bg = None
 		self.prev: tuple[float, float] | None = None
 		self.toy_area_hist: list[float] = []
-		# Why: 0.25–3× a 380×90 mm ferret footprint, toy disc ~80 mm wide.
-		self.min_area = 6000.0 / mm_per_px ** 2
-		self.max_area = 120000.0 / mm_per_px ** 2
+		# Why: defaults are 0.25–3× a 380×90 mm ferret footprint; a Sphero or a
+		# kit is smaller, so the bounds are settable from analyze --min-area-mm2.
+		self.min_area = min_area_mm2 / mm_per_px ** 2
+		self.max_area = max_area_mm2 / mm_per_px ** 2
 		self.toy_r = 110.0 / mm_per_px
 
 	def set_background(self, bg) -> None:
