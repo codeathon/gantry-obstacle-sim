@@ -1,0 +1,227 @@
+{
+  "_about": "Ferret kit locomotion/chase numbers from lab mocap recordings (2 overhead cameras, 90 fps, 1 m arena). Bands are medians across sessions; 'active' = toy tracked in \u226540% of frames. mm and s.",
+  "_source": "lab_all_sessions.csv",
+  "_generated": "2026-12-03",
+  "_not_measured": [
+    "ferret_reaction_latency_s",
+    "ferret_pursuit_lead_s",
+    "ferret_max_lateral_accel_mm_s2",
+    "anything for adults (data stops at P51)"
+  ],
+  "_caveats": [
+    "1 m arena caps straight-line runs; adult top speed in a larger arena will be higher",
+    "accel from walk\u2192run rise time (150\u2192500 mm/s); position-noise floor makes 2nd-derivative percentiles unusable",
+    "Oct-2025/2026 sessions had little toy play; July-2025 sessions are the active-play reference"
+  ],
+  "usable_sessions": 82,
+  "active_sessions": 25,
+  "bands_active": {
+    "P30-35": {
+      "n_sessions": 6,
+      "animals": [
+        "410",
+        "753",
+        "757",
+        "831"
+      ],
+      "headpiece_sessions": 2,
+      "ferret_max_speed_mm_s": 300.1,
+      "ferret_peak_speed_mm_s": 803.8,
+      "ferret_speed_p95_mm_s": 171.7,
+      "ferret_mean_accel_mm_s2": 7087.5,
+      "ferret_max_accel_mm_s2": 11025.0,
+      "accel_sessions": 2,
+      "ferret_lunge_distance_mm": 226.9,
+      "capture_radius_centroid_mm": 116.0,
+      "running_frac": 0.001,
+      "still_frac": 0.5726,
+      "engaged_frac": 0.0454,
+      "engagement_bout_s": 0.6,
+      "engagement_rest_s": 4.5
+    },
+    "P36-42": {
+      "n_sessions": 10,
+      "animals": [
+        "410",
+        "753",
+        "757",
+        "831"
+      ],
+      "headpiece_sessions": 4,
+      "ferret_max_speed_mm_s": 613.6,
+      "ferret_peak_speed_mm_s": 1281.3,
+      "ferret_speed_p95_mm_s": 387.4,
+      "ferret_mean_accel_mm_s2": 5512.5,
+      "ferret_max_accel_mm_s2": 10500.0,
+      "accel_sessions": 10,
+      "ferret_lunge_distance_mm": 338.7,
+      "capture_radius_centroid_mm": 122.8,
+      "running_frac": 0.0217,
+      "still_frac": 0.3428,
+      "engaged_frac": 0.1221,
+      "engagement_bout_s": 1.0,
+      "engagement_rest_s": 3.0
+    },
+    "P43-49": {
+      "n_sessions": 9,
+      "animals": [
+        "410",
+        "757",
+        "831"
+      ],
+      "headpiece_sessions": 4,
+      "ferret_max_speed_mm_s": 577.8,
+      "ferret_peak_speed_mm_s": 1163.5,
+      "ferret_speed_p95_mm_s": 379.8,
+      "ferret_mean_accel_mm_s2": 3149.9,
+      "ferret_max_accel_mm_s2": 8137.4,
+      "accel_sessions": 9,
+      "ferret_lunge_distance_mm": 385.9,
+      "capture_radius_centroid_mm": 117.0,
+      "running_frac": 0.0196,
+      "still_frac": 0.352,
+      "engaged_frac": 0.093,
+      "engagement_bout_s": 0.7,
+      "engagement_rest_s": 4.1
+    },
+    "P50+": {
+      "n_sessions": 0
+    }
+  },
+  "bands_all": {
+    "P30-35": {
+      "n_sessions": 18,
+      "animals": [
+        "402",
+        "405",
+        "407",
+        "410",
+        "420",
+        "753",
+        "757",
+        "831"
+      ],
+      "headpiece_sessions": 13,
+      "ferret_max_speed_mm_s": 216.2,
+      "ferret_peak_speed_mm_s": 646.5,
+      "ferret_speed_p95_mm_s": 121.1,
+      "ferret_mean_accel_mm_s2": 7087.5,
+      "ferret_max_accel_mm_s2": 11025.0,
+      "accel_sessions": 2,
+      "ferret_lunge_distance_mm": 200.7,
+      "capture_radius_centroid_mm": 110.8,
+      "running_frac": 0.0002,
+      "still_frac": 0.6175,
+      "engaged_frac": 0.0607,
+      "engagement_bout_s": 0.7,
+      "engagement_rest_s": 4.5
+    },
+    "P36-42": {
+      "n_sessions": 30,
+      "animals": [
+        "402",
+        "405",
+        "407",
+        "410",
+        "416",
+        "420",
+        "753",
+        "757",
+        "831"
+      ],
+      "headpiece_sessions": 24,
+      "ferret_max_speed_mm_s": 395.4,
+      "ferret_peak_speed_mm_s": 889.2,
+      "ferret_speed_p95_mm_s": 258.5,
+      "ferret_mean_accel_mm_s2": 3937.4,
+      "ferret_max_accel_mm_s2": 10500.0,
+      "accel_sessions": 14,
+      "ferret_lunge_distance_mm": 246.2,
+      "capture_radius_centroid_mm": 116.5,
+      "running_frac": 0.0024,
+      "still_frac": 0.4544,
+      "engaged_frac": 0.0701,
+      "engagement_bout_s": 0.8,
+      "engagement_rest_s": 3.4
+    },
+    "P43-49": {
+      "n_sessions": 31,
+      "animals": [
+        "403",
+        "407",
+        "410",
+        "411",
+        "416",
+        "420",
+        "757",
+        "831"
+      ],
+      "headpiece_sessions": 26,
+      "ferret_max_speed_mm_s": 421.8,
+      "ferret_peak_speed_mm_s": 877.2,
+      "ferret_speed_p95_mm_s": 296.6,
+      "ferret_mean_accel_mm_s2": 2531.2,
+      "ferret_max_accel_mm_s2": 7874.9,
+      "accel_sessions": 12,
+      "ferret_lunge_distance_mm": 309.9,
+      "capture_radius_centroid_mm": 115.4,
+      "running_frac": 0.0036,
+      "still_frac": 0.3703,
+      "engaged_frac": 0.0707,
+      "engagement_bout_s": 0.7,
+      "engagement_rest_s": 3.7
+    },
+    "P50+": {
+      "n_sessions": 3,
+      "animals": [
+        "403",
+        "411",
+        "416"
+      ],
+      "headpiece_sessions": 3,
+      "ferret_max_speed_mm_s": 328.5,
+      "ferret_peak_speed_mm_s": 601.8,
+      "ferret_speed_p95_mm_s": 244.4,
+      "ferret_mean_accel_mm_s2": null,
+      "ferret_max_accel_mm_s2": null,
+      "accel_sessions": 0,
+      "ferret_lunge_distance_mm": null,
+      "capture_radius_centroid_mm": 107.9,
+      "running_frac": 0.0007,
+      "still_frac": 0.3751,
+      "engaged_frac": 0.0554,
+      "engagement_bout_s": 0.7,
+      "engagement_rest_s": 5.6
+    }
+  },
+  "worst_case_kit": {
+    "n_sessions": 19,
+    "ferret_max_speed_mm_s": 775.5,
+    "ferret_peak_speed_mm_s": 1623.4,
+    "ferret_max_accel_mm_s2": 10500.0,
+    "ferret_lunge_distance_mm": 435.4,
+    "capture_radius_centroid_mm": 155.6,
+    "_accel_note": "10500 mm/s\u00b2 = 150\u2192500 mm/s in 3 frames: the 90 fps resolution limit, so read it as \u22658\u201310 m/s\u00b2"
+  },
+  "excluded": {
+    "ferret_402_E02": "single camera",
+    "ferret_407_EO2": "no age in sheet",
+    "ferret_407_P45_E12": "valid_frac<=0.8",
+    "ferret_410_P31_E01": "valid_frac<=0.8",
+    "ferret_420_E02": "single camera",
+    "ferret_753_EyeCameras_P30_EO2": "single camera",
+    "ferret_753_EyeCameras_P31_EO3": "single camera",
+    "ferret_753_EyeCameras_P33_EO5": "valid_frac<=0.8",
+    "ferret_753_EyeCameras_P37_EO9": "valid_frac<=0.8",
+    "ferret_757_EyeCameras_P30_EO2": "single camera",
+    "ferret_757_EyeCameras_P31_EO3": "valid_frac<=0.8",
+    "ferret_757_EyeCameras_P31_EO3__1": "valid_frac<=0.8",
+    "ferret_757_EyeCameras_P33_EO5": "valid_frac<=0.8",
+    "ferret_757_EyeCameras_P33_EO5__1": "valid_frac<=0.8",
+    "ferret_757_EyeCameras_P33_EO5__2": "single camera",
+    "ferret_757_EyeCameras_P37_EO9": "valid_frac<=0.8",
+    "ferret_757_EyeCameras_P43_E15": "short",
+    "ferret_831_P33_E03": "valid_frac<=0.8",
+    "ferret_multianimal_P45_E15": "valid_frac<=0.8"
+  }
+}

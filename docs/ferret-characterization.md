@@ -122,3 +122,20 @@ acceleration would fire ~half a window early.
   lag is ±20 ms.
 - Offline retracking runs at roughly 4 ms per binned frame (~1 h of video per
   hour at 200 fps).
+
+## Lab recordings (no live animal needed)
+
+`tools/ferret_lab_batch.py` tracks ferret + toy in the lab's 5-camera mocap
+sessions (2 overhead cameras fused, 90 fps, 1 m arena; synchronized or raw
+videos), and `tools/build_ferret_profile.py` turns its `all_sessions.csv` into
+`config/ferret_profile.json`. Load it with:
+
+```python
+from characterize.profile import load_profile
+kit = load_profile(age_pnd=40)          # median active-play kit of that age
+worst = load_profile(worst_case=True)   # 90th pct of active sessions ≥P36
+```
+
+Current data (`config/lab_all_sessions.csv`): 101 sessions, 82 usable, 25 with
+active toy play, 13 animals, P30–P51 — kits only, no adults. Reaction latency,
+pursuit lead and turning were not measurable from these sessions.
