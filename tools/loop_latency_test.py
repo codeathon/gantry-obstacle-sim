@@ -285,7 +285,8 @@ def camera_stats(cam, sync: ClockSync, n: int = 400) -> dict:
 		"dropped_frames": drops, "of_frames": len(ids), "capture_ms": _pct(caps)}
 
 
-def one_trial(cam, det: ToyDetector, toy: Toy, sync: ClockSync, speed: float, move_px: float) -> dict | None:
+def one_trial(cam, det: ToyDetector, toy: Toy, sync: ClockSync, speed: float, move_px: float,
+		trace_s: float = 0.0) -> dict | None:
 	f = None
 	for _ in range(3):
 		f = grab(cam)  # Why: decide on a fresh frame, not one buffered before the trial.
@@ -298,14 +299,20 @@ def one_trial(cam, det: ToyDetector, toy: Toy, sync: ClockSync, speed: float, mo
 	if p0 is None:
 		return {"error": "toy not found"}
 	sent, acked = toy.velocity(speed)
-	seen = None
+	seen, trace = None, []
 	while time.perf_counter() - sent < 1.0:
 		g = grab(cam)
 		if g is None:
 			continue
 		p = det.find(g[0])
-		if p is not None and np.hypot(p[0] - p0[0], p[1] - p0[1]) > move_px:
+		h = sync.to_host(g[1])
+		if p is not None:
+			# Why: per-frame displacement vs time since command shows whether the visible
+			# toy lags the carriage (string/arm compliance) or detection is slow.
+			trace.append(((h if h is not None else g[2]) - sent, float(np.hypot(p[0] - p0[0], p[1] - p0[1]))))
+		if seen is None and p is not None and trace[-1][1] > move_px:
 			seen = g
+		if seen is not None and time.perf_counter() - sent > trace_s:
 			break
 	toy.stop()
 	h0 = sync.to_host(tick0)
@@ -317,6 +324,7 @@ def one_trial(cam, det: ToyDetector, toy: Toy, sync: ClockSync, speed: float, mo
 		return out
 	out["to_seen_ms"] = (seen[2] - sent) * 1e3
 	out["loop_ms"] = (seen[1] - tick0) * 1e-6
+	out["_trace"] = trace
 	return out
 
 
@@ -372,7 +380,7 @@ def _trials(cam, det, toy, sync, args, centre) -> list[dict]:
 		sign = 1.0 if k % 2 == 0 else -1.0
 		toy.goto(centre - sign * 40)
 		time.sleep(args.settle_s)
-		r = one_trial(cam, det, toy, sync, sign * args.speed, args.move_px) or {"error": "no frame"}
+		r = one_trial(cam, det, toy, sync, sign * args.speed, args.move_px, args.trace_s) or {"error": "no frame"}
 		r["trial"] = k
 		rows.append(r)
 		msg = r.get("error") or f"loop {r['loop_ms']:.1f} ms, cmd->seen {r['to_seen_ms']:.1f} ms"
@@ -442,6 +450,8 @@ def _report(args, sync, cstats, t_det, trials, enc, toy, px_per_mm) -> dict:
 		"settings": {k: v for k, v in vars(args).items()},
 	}
 	out = Path(args.out)
+	_write_trace(out.with_suffix(".trace.csv"), trials, px_per_mm)
+	trials = [{k: v for k, v in t.items() if k != "_trace"} for t in trials]
 	out.with_suffix(".json").write_text(json.dumps(rep, indent=2, default=str))
 	with open(out.with_suffix(".csv"), "w", newline="") as fh:
 		keys = sorted({k for t in trials for k in t})
@@ -449,6 +459,16 @@ def _report(args, sync, cstats, t_det, trials, enc, toy, px_per_mm) -> dict:
 		w.writeheader()
 		w.writerows(trials)
 	return rep
+
+
+def _write_trace(path: Path, trials: list[dict], px_per_mm) -> None:
+	"""trial, ms since command (exposure time of the frame), toy displacement px and mm."""
+	with open(path, "w", newline="") as fh:
+		w = csv.writer(fh)
+		w.writerow(["trial", "t_ms_since_cmd", "disp_px", "disp_mm"])
+		for t in trials:
+			for ts, d in t.get("_trace", []):
+				w.writerow([t["trial"], f"{ts * 1e3:.2f}", f"{d:.2f}", f"{d / px_per_mm:.2f}" if px_per_mm else ""])
 
 
 def _save_check(img, det: ToyDetector, path: Path) -> None:
@@ -483,6 +503,7 @@ def main(argv=None) -> None:
 	p.add_argument("--scale", type=float, default=0.5, help="detect on a downscaled frame (speed)")
 	p.add_argument("--bg-spread-mm", type=float, default=200.0)
 	p.add_argument("--settle-s", type=float, default=0.3)
+	p.add_argument("--trace-s", type=float, default=0.3, help="keep recording toy displacement this long after the command")
 	p.add_argument("--out", default="loop_latency")
 	rep = run(p.parse_args(argv))
 	print(json.dumps({k: v for k, v in rep.items() if k != "settings"}, indent=2))
