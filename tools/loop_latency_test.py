@@ -185,7 +185,12 @@ class Toy:
 
 		self.U = Units
 		self.conn = Connection.open_serial_port(port)
-		self.dev = self.conn.detect_devices()[0]
+		devs = self.conn.detect_devices()
+		print("zaber chain:", ", ".join(f"{d.name} ({d.axis_count} axes)" for d in devs))
+		# Why: an X-JOY3 joystick (0 axes) can sit first on the daisy chain.
+		self.dev = next((d for d in devs if d.axis_count > 0), None)
+		if self.dev is None:
+			sys.exit("no Zaber controller with axes on this port")
 		x_axes = []
 		try:
 			ls = self.dev.get_lockstep(1)
