@@ -83,6 +83,7 @@ def worst_case(rs: list[dict]) -> dict:
 		"n_sessions": len(rs),
 		"ferret_max_speed_mm_s": p90(col("speed_mm_s.p99")),
 		"ferret_peak_speed_mm_s": p90(col("speed_mm_s.max")),
+		"ferret_speed_p95_mm_s": p90(col("speed_mm_s.p95")),
 		"ferret_max_accel_mm_s2": p90(rise),
 		# Why p90 of session medians: a session's own p90 is an approach run from across
 		# the arena, not a lunge or a catch.

@@ -17,12 +17,12 @@ The ferret is the **live Ace blob** when `PREY_ACE=1` finds a camera, otherwise 
 | Tracking | MOG2 + associator budget | 1.2 ms |
 | Chase loop | `ChaseController` | 50 Hz (20 ms) |
 | Zaber RTT | X-MCC USB CDC | 4 ms |
-| Soft keep-away | preferred gap / max engage speed | ~420 mm / ≤480 mm/s |
+| Soft keep-away | preferred / min gap (from `config/ferret_profile.json`) / max engage speed | ~435 / ~156 mm / ≤480 mm/s |
 | Wall margin | edge dodge band | 280 mm |
 
 The grey ghost on the arena is the ferret pose the chase loop has actually received (live Ace centroid, or mid-exposure sample + USB + track when the pointer stands in). Prey XY is the **encoder** (Zaber `get_position`), as on a gantry.
 
-Chase policy is a **soft keep-away**: hold ~420 mm from the ferret, nudge slightly when pressed, reel back in when too far (so the hunt stays alive), and steer inward near edges/corners. Continuous `move_velocity` only — no discrete flees.
+Chase policy is a **soft keep-away**: hold about one measured lunge distance (~435 mm, worst-case kit in `config/ferret_profile.json`) from the ferret, nudge slightly when pressed, reel back in when too far (so the hunt stays alive), and steer inward near edges/corners. Continuous `move_velocity` only — no discrete flees.
 
 ## Run
 

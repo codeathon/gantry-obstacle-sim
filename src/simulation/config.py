@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from chase.config import ChasePolicyConfig
+from characterize.profile import FerretProfile, profile_from_spec
 
 
 def _default_config_path() -> Path:
@@ -79,6 +80,8 @@ class SimConfig:
 	control_period_ms: int
 	stale_frame_ms: float
 	trial_timeout_s: float
+	# Why: the measured animal the chase gaps were derived from; tests reuse it.
+	ferret: FerretProfile | None = None
 	# Why: open_gantry(cfg) can build SimulatedGantry without a serial port.
 	fake: bool = True
 
@@ -88,13 +91,15 @@ def load_sim_config(path: Path | None = None) -> SimConfig:
 	cfg_path = path or _default_config_path()
 	raw = json.loads(cfg_path.read_text(encoding="utf-8"))
 	ch = raw["chase_policy"]
+	ferret = profile_from_spec(ch.get("ferret_profile", "worst_case"))
 	return SimConfig(
 		camera=_camera_timing(raw["camera"]),
-		chase=_chase_policy(ch),
+		chase=_chase_policy(ch, ferret),
 		zaber=_zaber_config(raw["zaber"]),
 		control_period_ms=int(raw["control"]["period_ms"]),
 		stale_frame_ms=float(raw["control"]["stale_frame_ms"]),
 		trial_timeout_s=float(raw["trial"]["timeout_s"]),
+		ferret=ferret,
 	)
 
 
@@ -118,11 +123,13 @@ def _camera_timing(cam: dict) -> CameraTiming:
 	)
 
 
-def _chase_policy(ch: dict) -> ChasePolicyConfig:
-	pref = float(ch["preferred_gap_mm"])
+def _chase_policy(ch: dict, ferret: FerretProfile) -> ChasePolicyConfig:
+	# Why: gaps are about the animal — stay outside the distance it catches from
+	# and keep about one lunge away; explicit JSON keys still override for tuning.
+	pref = float(ch.get("preferred_gap_mm", ferret.lunge_distance_mm))
 	return ChasePolicyConfig(
 		preferred_gap_mm=pref,
-		min_gap_mm=float(ch["min_gap_mm"]),
+		min_gap_mm=float(ch.get("min_gap_mm", ferret.capture_radius_mm)),
 		max_pull_mm=float(ch["max_pull_mm"]),
 		away_gain=float(ch["away_gain"]),
 		toward_gain=float(ch["toward_gain"]),

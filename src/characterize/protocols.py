@@ -20,6 +20,8 @@ import math
 import random
 from dataclasses import dataclass, field
 
+from characterize.profile import load_profile
+
 from chase.bounds import ArenaBounds
 from chase.decision import ChaseDecision
 from chase.policy import compute_chase_decision
@@ -33,8 +35,10 @@ class ProtocolParams:
 	wall_margin_mm: float = 60.0
 	servo_gain_s: float = 4.0
 	servo_accel_mm_s2: float = 2000.0
-	contact_mm: float = 120.0
-	trigger_mm: float = 350.0
+	# Why: from the measured ferret — "touching" is its capture radius and a
+	# sprint is triggered at its lunge distance, so stimuli meet real behaviour.
+	contact_mm: float = field(default_factory=lambda: load_profile(worst_case=True).capture_radius_mm)
+	trigger_mm: float = field(default_factory=lambda: load_profile(worst_case=True).lunge_distance_mm)
 	extra: dict = field(default_factory=dict)
 
 	def get(self, key: str, default: float) -> float:

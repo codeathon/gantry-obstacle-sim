@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from characterize.keys import OperatorKeys
+from characterize.profile import load_profile
 from characterize.protocols import PROTOCOLS, ProtocolParams, build
 from characterize.recorder import SessionRecorder, telemetry_row
 from characterize.video import FrameWriter, TapGrabber, check_disk
@@ -33,9 +34,12 @@ def main(argv: list[str] | None = None) -> Path:
 	cfg = load_sim_config()
 	gantry, grabber, fps, gsd = _open_rig(args, cfg)
 	names = args.protocol.split(",")
+	ferret = load_profile(age_pnd=args.age_pnd, worst_case=args.age_pnd is None)
 	params = ProtocolParams(
-		max_speed_mm_s=args.max_speed, contact_mm=args.contact_mm,
-		trigger_mm=args.trigger_mm, extra=_extras(args.set),
+		max_speed_mm_s=args.max_speed,
+		contact_mm=args.contact_mm if args.contact_mm is not None else ferret.capture_radius_mm,
+		trigger_mm=args.trigger_mm if args.trigger_mm is not None else ferret.lunge_distance_mm,
+		extra=_extras(args.set),
 	)
 	protocol = build(names, params, args.seed, args.segment_s)
 	rec = SessionRecorder(args.out, "+".join(names), _meta(args, cfg, params, fps, gsd, grabber))
@@ -64,8 +68,10 @@ def _parse(argv: list[str]) -> argparse.Namespace:
 	p.add_argument("--segment-s", type=float, default=180.0, help="per protocol when a list is given")
 	p.add_argument("--duration", type=float, default=0.0, help="stop after N s of wall time (0 = until q)")
 	p.add_argument("--max-speed", type=float, default=1000.0, help="toy speed cap mm/s")
-	p.add_argument("--contact-mm", type=float, default=120.0)
-	p.add_argument("--trigger-mm", type=float, default=350.0, help="sprint_lure trigger distance")
+	p.add_argument("--age-pnd", type=float, default=None,
+		help="animal age (postnatal day): picks that band of config/ferret_profile.json; default worst case")
+	p.add_argument("--contact-mm", type=float, default=None, help="override: default = profile capture radius")
+	p.add_argument("--trigger-mm", type=float, default=None, help="override sprint_lure trigger: default = profile lunge distance")
 	p.add_argument("--video", choices=list(VIDEO_BIN), default=None)
 	p.add_argument("--video-minutes", type=float, default=15.0, help="stop writing frames after this much running time")
 	p.add_argument("--seed", type=int, default=int(time.time()) % 100000)
@@ -142,6 +148,7 @@ def _meta(args, cfg, params, fps: float, gsd: float, grabber) -> dict:
 		"params": dataclasses.asdict(params), "fps_nominal": fps, "gsd_mm_per_px": gsd,
 		"video": args.video, "video_bin": VIDEO_BIN[args.video], "note": args.note,
 		"sim": args.sim, "camera_serial": str(getattr(grabber, "serial", "") or ""),
+		"age_pnd": args.age_pnd,
 		"chase_policy": dataclasses.asdict(cfg.chase),
 	}
 	ferret = getattr(grabber, "ferret", None)

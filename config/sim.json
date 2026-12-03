@@ -10,8 +10,8 @@
 		"grab_strategy": "LatestImageOnly"
 	},
 	"chase_policy": {
-		"preferred_gap_mm": 420.0,
-		"min_gap_mm": 180.0,
+		"_ferret_profile": "Gaps come from config/ferret_profile.json: min_gap = capture radius, preferred_gap / threat_distance = lunge distance, creep = 2 x lunge. Use \"worst_case\" or {\"age_pnd\": 40}. Set min_gap_mm etc. here only to override.",
+		"ferret_profile": "worst_case",
 		"max_pull_mm": 350.0,
 		"away_gain": 2.2,
 		"toward_gain": 1.1,
@@ -21,9 +21,7 @@
 		"corner_gain": 1200.0,
 		"velocity_gain_s": 0.55,
 		"max_engage_speed_mm_s": 480.0,
-		"cone_half_angle_deg": 45.0,
-		"threat_distance_mm": 420.0,
-		"creep_distance_mm": 840.0
+		"cone_half_angle_deg": 45.0
 	},
 	"zaber": {
 		"comm": "usb_cdc",

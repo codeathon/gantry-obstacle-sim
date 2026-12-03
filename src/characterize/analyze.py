@@ -47,7 +47,8 @@ def _parse(argv):
 	p.add_argument("--retrack", action="store_true", help="redo tracks.csv even if present")
 	p.add_argument("--window-ms", type=float, default=80.0,
 		help="Savitzky–Golay window; 80 ms keeps 1 mm jitter under ~15%% of a 8 m/s² accel at 100–200 fps")
-	p.add_argument("--contact-mm", type=float, default=120.0)
+	p.add_argument("--contact-mm", type=float, default=120.0,
+		help="contact definition for measuring (same as the lab batch), not a ferret capability")
 	p.add_argument("--min-area-mm2", type=float, default=6000.0,
 		help="smallest animal blob; ~2000 for a Sphero Bolt or a young kit")
 	p.add_argument("--max-area-mm2", type=float, default=120000.0)

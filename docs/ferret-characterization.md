@@ -18,6 +18,9 @@ PYTHONPATH=src python -m characterize.analyze captures/characterize/*/2026* --ou
 PYTHONPATH=src python -m characterize.run --sim --protocol reversals --duration 60 --autostart
 ```
 
+Contact and sprint-trigger distances default to the measured ferret in
+`config/ferret_profile.json` (worst case; `--age-pnd 40` picks that age band).
+
 Keys while running: **s** start/resume · **e** or **space** pause (toy stops)
 · **c** mark a catch (paw or teeth on the toy) · **m** mark a note · **q** quit.
 
@@ -27,7 +30,7 @@ Keys while running: **s** start/resume · **e** or **space** pause (toy stops)
 |---|---|---|
 | `gantry_step` | velocity steps on X then Y, no ferret needed | the toy's real accel, top speed and command lag |
 | `static_bait` | parks at random spots for `park_s` (25 s) | approach speed, lunge onset distance, reach at contact |
-| `sprint_lure` | waits until the ferret is within `--trigger-mm` (350), then bolts away at 50/75/100 % of `--max-speed` | ferret acceleration and top speed from near rest, reaction to a bolt |
+| `sprint_lure` | waits until the ferret is within `--trigger-mm` (default: the profile's lunge distance), then bolts away at 50/75/100 % of `--max-speed` | ferret acceleration and top speed from near rest, reaction to a bolt |
 | `reversals` | shuttles along the long axis; every 1.5–4 s, if the ferret is within 900 mm, reverses or jinks sideways for 0.35 s | **reaction latency**, turn rate, sideways accel |
 | `laps` | ellipse at a shuffled speed ladder (200…1400 mm/s, capped), 30 s per stage | pursuit lead (pure pursuit vs interception), interest vs toy speed |
 | `random_walk` | smooth random velocity (OU), soft walls | unbiased locomotion statistics |

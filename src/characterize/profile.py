@@ -23,6 +23,7 @@ class FerretProfile:
 	max_accel_mm_s2: float         # fast walk→run starts
 	lunge_distance_mm: float       # distance to the toy when a burst toward it starts
 	capture_radius_mm: float       # centroid distance just before contact
+	speed_p95_mm_s: float | None = None  # ordinary fast movement, below bursts
 	mean_accel_mm_s2: float | None = None
 	engagement_bout_s: float | None = None
 	engagement_rest_s: float | None = None
@@ -39,6 +40,7 @@ def load_profile(age_pnd: float | None = None, worst_case: bool = False, path: P
 			max_speed_mm_s=w["ferret_max_speed_mm_s"], peak_speed_mm_s=w["ferret_peak_speed_mm_s"],
 			max_accel_mm_s2=w["ferret_max_accel_mm_s2"], lunge_distance_mm=w["ferret_lunge_distance_mm"],
 			capture_radius_mm=w["capture_radius_centroid_mm"], mean_accel_mm_s2=base.get("ferret_mean_accel_mm_s2"),
+			speed_p95_mm_s=w.get("ferret_speed_p95_mm_s", base.get("ferret_speed_p95_mm_s")),
 			engagement_bout_s=base.get("engagement_bout_s"), engagement_rest_s=base.get("engagement_rest_s"),
 			n_sessions=w["n_sessions"],
 		)
@@ -48,9 +50,20 @@ def load_profile(age_pnd: float | None = None, worst_case: bool = False, path: P
 		max_speed_mm_s=b["ferret_max_speed_mm_s"], peak_speed_mm_s=b["ferret_peak_speed_mm_s"],
 		max_accel_mm_s2=b["ferret_max_accel_mm_s2"], lunge_distance_mm=b["ferret_lunge_distance_mm"],
 		capture_radius_mm=b["capture_radius_centroid_mm"], mean_accel_mm_s2=b.get("ferret_mean_accel_mm_s2"),
+		speed_p95_mm_s=b.get("ferret_speed_p95_mm_s"),
 		engagement_bout_s=b.get("engagement_bout_s"), engagement_rest_s=b.get("engagement_rest_s"),
 		n_sessions=b["n_sessions"],
 	)
+
+
+def profile_from_spec(spec) -> FerretProfile:
+	"""Config value → profile. "worst_case" | {"age_pnd": 40} | {"worst_case": true, "path": ...}."""
+	if spec in (None, "worst_case"):
+		return load_profile(worst_case=True)
+	if isinstance(spec, dict):
+		return load_profile(age_pnd=spec.get("age_pnd"), worst_case=bool(spec.get("worst_case")),
+			path=Path(spec["path"]) if spec.get("path") else None)
+	raise ValueError(f"ferret_profile must be 'worst_case' or an object, got {spec!r}")
 
 
 def _band(data: dict, age: float) -> dict:

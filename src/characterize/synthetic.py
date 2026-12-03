@@ -16,14 +16,37 @@ from basler.types import CameraFov, CameraFrame
 
 @dataclass
 class FerretModel:
-	vmax_mm_s: float = 1800.0
-	amax_mm_s2: float = 9000.0
-	reaction_s: float = 0.12
-	lead_s: float = 0.15
-	lunge_mm: float = 450.0
-	stalk_mm_s: float = 350.0
+	"""Capabilities of the simulated pursuer. No defaults: build one with
+	from_profile() (measured) or pass every number explicitly (tests that plant
+	known values to check the analysis recovers them)."""
+
+	vmax_mm_s: float
+	amax_mm_s2: float
+	reaction_s: float
+	lead_s: float
+	lunge_mm: float
+	stalk_mm_s: float
+	# Why: render geometry only (blob size for the tracker), not a capability.
 	body_len_mm: float = 380.0
 	body_w_mm: float = 90.0
+
+	@classmethod
+	def from_profile(cls, p) -> "FerretModel":
+		"""Measured FerretProfile → model.
+
+		Why the two zeros: reaction latency and pursuit lead were not measurable
+		in the lab sessions (kits watched, then lunged). 0 s reaction and pure
+		pursuit is the hardest adversary of that family, so the sim never
+		flatters the keep-away policy.
+		"""
+		return cls(
+			vmax_mm_s=p.peak_speed_mm_s,
+			amax_mm_s2=p.max_accel_mm_s2,
+			reaction_s=0.0,
+			lead_s=0.0,
+			lunge_mm=p.lunge_distance_mm,
+			stalk_mm_s=p.speed_p95_mm_s if p.speed_p95_mm_s else p.max_speed_mm_s,
+		)
 
 
 class SyntheticFerret:
@@ -127,7 +150,11 @@ class SyntheticAceGrabber:
 		rng = np.random.default_rng(seed)
 		self._bg = rng.normal(60, 4, (fov.height_px, fov.width_px)).clip(0, 255).astype(np.uint8)
 		w, h = fov.width_mm, fov.height_mm
-		self.ferret = SyntheticFerret(model or FerretModel(), w * 0.2, h * 0.5, w, h, seed)
+		if model is None:
+			from characterize.profile import load_profile
+
+			model = FerretModel.from_profile(load_profile(worst_case=True))
+		self.ferret = SyntheticFerret(model, w * 0.2, h * 0.5, w, h, seed)
 		self._on = False
 		self._index = 0
 		self._t_last: float | None = None

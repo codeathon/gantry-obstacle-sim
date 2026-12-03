@@ -198,6 +198,7 @@
     "n_sessions": 19,
     "ferret_max_speed_mm_s": 775.5,
     "ferret_peak_speed_mm_s": 1623.4,
+    "ferret_speed_p95_mm_s": 509.6,
     "ferret_max_accel_mm_s2": 10500.0,
     "ferret_lunge_distance_mm": 435.4,
     "capture_radius_centroid_mm": 155.6,
