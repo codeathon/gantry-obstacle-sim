@@ -103,25 +103,45 @@ def locate_session(row: dict, path_map: list[tuple[str, str]], index: dict) -> P
 	for old, new in path_map:
 		if p.startswith(old):
 			p = new + p[len(old):]
-	if p and Path(p).is_dir() and _videos(Path(p)):
-		return Path(p)
 	name = row["record_name"]
-	cands = [q for k, qs in index.items() if name in k for q in qs]
-	# Why: prefer exact-name folders over e.g. "<name>__1" re-takes.
-	cands.sort(key=lambda q: (not q.name.endswith(name), len(q.name)))
-	for q in cands:
-		if _videos(q):
-			return q
+	cands = ([Path(p)] if p and Path(p).is_dir() else []) + sorted(
+		(q for k, qs in index.items() if name in k for q in qs),
+		# Why: prefer exact-name folders over e.g. "<name>__1" re-takes.
+		key=lambda q: (not q.name.endswith(name), len(q.name)))
+	# Why two passes: the sheet path often holds only raw videos while a synced
+	# copy exists elsewhere; synced wins so reruns never switch source.
+	for want_raw in (False, True):
+		for q in cands:
+			v = _videos(q)
+			if v and all(x["raw"] == want_raw for x in v.values()):
+				return q
 	return None
 
 
 def _videos(folder: Path) -> dict[str, dict]:
-	"""serial → {video, ts} for every readable synchronized video under folder."""
+	"""serial → {video, ts, row, raw}. Synchronized videos if present, else raw_videos/.
+
+	Why raw: sessions never run through the lab's sync step (all of 410/831) only
+	have raw_videos/<serial>.mp4 + one timestamps.npy (cameras × frames) and an
+	index→serial map. Cameras are then aligned by timestamp, not frame number.
+	"""
 	out = {}
 	for mp4 in folder.rglob("*_synchronized_corrected.mp4"):
 		serial = mp4.name.split("_")[0]
 		ts = mp4.with_name(f"{serial}_synchronized_timestamps_utc.npy")
-		out[serial] = {"video": mp4, "ts": ts if ts.exists() else None}
+		out[serial] = {"video": mp4, "ts": ts if ts.exists() else None, "row": None, "raw": False}
+	if out:
+		return out
+	for mapping in folder.rglob("index_to_serial_number_mapping.json"):
+		ts = mapping.parent / "timestamps.npy"
+		try:
+			idx = json.loads(mapping.read_text())
+		except (OSError, ValueError):
+			continue
+		for row, serial in idx.items():
+			mp4 = mapping.parent / f"{serial}.mp4"
+			if mp4.exists():
+				out[str(serial)] = {"video": mp4, "ts": ts if ts.exists() else None, "row": int(row), "raw": True}
 	return out
 
 
@@ -483,9 +503,12 @@ def process_session(job: dict) -> dict:
 	ref = calibs[0]["ref_cam"]
 	if ref not in cams:
 		return _fail(out_dir, row, f"reference camera {ref} video missing/unreadable; have {sorted(vids)}")
-	tracks = {c: track_camera(vids[c]["video"], out_dir / f"cam_{c}.npz") for c in cams}
-	n = min(len(tracks[c]["fx"]) for c in cams)
-	tracks = {c: {k: (v[:n] if v.ndim == 1 else v) for k, v in tracks[c].items()} for c in cams}
+	tag = lambda c: "_raw" if vids[c]["raw"] else ""
+	tracks = {c: track_camera(vids[c]["video"], out_dir / f"cam_{c}{tag(c)}.npz") for c in cams}
+	t_abs = {c: cam_seconds(vids[c], len(tracks[c]["fx"])) for c in cams}
+	t_ref = t_abs[ref]
+	n = len(t_ref)
+	tracks = {c: (tracks[c] if c == ref else align_to_ref(tracks[c], t_abs[c], t_ref)) for c in cams}
 	corners, ecc, calib_from = best_calib(calibs, tracks[ref]["bg"])
 	H_ref = cv2.getPerspectiveTransform(corners, arena_square(arena_mm))
 	ref_f = to_mm(H_ref, tracks[ref]["fx"], tracks[ref]["fy"])
@@ -497,7 +520,9 @@ def process_session(job: dict) -> dict:
 			# Why: a side-view camera fits badly; it would only add error.
 			if H is not None and res < 25.0:
 				Hs[c] = H
-	result = _fuse_and_measure(row, vids[ref]["ts"], tracks, Hs, n, out_dir)
+	t = _fill_times(t_ref)
+	result = _fuse_and_measure(row, t - t[0], tracks, Hs, n, out_dir)
+	result["video_source"] = "raw" if vids[ref]["raw"] else "synchronized"
 	result.update(cams_used=sorted(Hs), cam_fit_residual_mm={c: _r(v) for c, v in fits.items()},
 		ecc=_r(ecc, 3), calib_from=calib_from, corners_px=np.round(corners, 1).tolist(), seconds=round(time.time() - t0, 1))
 	_qa_image(vids[ref]["video"], corners, result.pop("_series"), out_dir / "qa.jpg", H_ref)
@@ -505,9 +530,8 @@ def process_session(job: dict) -> dict:
 	return {"record_name": row["record_name"], "ok": True, "seconds": result["seconds"]}
 
 
-def _fuse_and_measure(row, ts_file, tracks, Hs, n, out_dir) -> dict:
+def _fuse_and_measure(row, t, tracks, Hs, n, out_dir) -> dict:
 	cams = sorted(Hs)
-	t = _times(ts_file, n)
 	fer = [to_mm(Hs[c], tracks[c]["fx"], tracks[c]["fy"]) for c in cams]
 	toy = [to_mm(Hs[c], tracks[c]["tx"], tracks[c]["ty"]) for c in cams]
 	f_xy, f_n, f_dis = fuse(fer)
@@ -525,12 +549,69 @@ def _fuse_and_measure(row, ts_file, tracks, Hs, n, out_dir) -> dict:
 	return m
 
 
-def _times(ts_file, n: int) -> np.ndarray:
-	if ts_file is not None:
-		ts = np.load(ts_file).astype(np.float64)[:n]
-		if len(ts) == n and np.all(np.diff(ts) > 0):
-			return (ts - ts[0]) * 1e-9
-	return np.arange(n) / FPS_FALLBACK
+TRACK_KEYS = ("fx", "fy", "farea", "flen", "tx", "ty", "tarea")
+
+
+def cam_seconds(v: dict, n: int) -> np.ndarray:
+	"""Absolute frame times in seconds (NaN where unknown), length n.
+
+	Why unit sniffing: synchronized files are ns, raw rows may be s, ms or ns;
+	a 90 fps frame interval tells which.
+	"""
+	out = np.full(n, np.nan)
+	if v.get("ts") is None:
+		return out
+	ts = np.load(v["ts"], allow_pickle=True).astype(np.float64)
+	if v.get("row") is not None and ts.ndim == 2:
+		ts = ts[v["row"]]
+	ts = ts[:n]
+	ok = np.isfinite(ts) & (ts > 0)
+	if ok.sum() < 2:
+		return out
+	d = float(np.median(np.diff(ts[ok])))
+	scale = 1e-9 if d > 1e3 else (1e-3 if d > 1.0 else 1.0)
+	out[: len(ts)] = np.where(ok, ts * scale, np.nan)
+	return out
+
+
+def align_to_ref(track: dict, t_c: np.ndarray, t_ref: np.ndarray) -> dict:
+	"""Resample a camera's per-frame results onto the reference camera's frames.
+
+	Why: raw cameras drop and start frames independently, so frame i ≠ frame i.
+	Nearest frame within half an interval; without timestamps, fall back to index.
+	"""
+	n = len(t_ref)
+	okc, okr = np.isfinite(t_c), np.isfinite(t_ref)
+	out = {k: np.full(n, np.nan, np.float32) for k in TRACK_KEYS}
+	out["bg"] = track["bg"]
+	if okc.sum() < 2 or okr.sum() < 2:
+		m = min(n, len(track["fx"]))
+		for k in TRACK_KEYS:
+			out[k][:m] = track[k][:m]
+		return out
+	tc, ic = t_c[okc], np.nonzero(okc)[0]
+	half = 0.5 * float(np.median(np.diff(t_ref[okr])))
+	j = np.clip(np.searchsorted(tc, t_ref[okr]), 1, len(tc) - 1)
+	near = np.where(np.abs(tc[j - 1] - t_ref[okr]) <= np.abs(tc[j] - t_ref[okr]), j - 1, j)
+	good = np.abs(tc[near] - t_ref[okr]) <= half
+	dst = np.nonzero(okr)[0][good]
+	src = ic[near[good]]
+	for k in TRACK_KEYS:
+		out[k][dst] = track[k][src]
+	return out
+
+
+def _fill_times(t: np.ndarray) -> np.ndarray:
+	"""Frame times with gaps interpolated; nominal fps if none are known."""
+	ok = np.isfinite(t)
+	idx = np.arange(len(t), dtype=float)
+	if ok.sum() < 2:
+		return idx / FPS_FALLBACK
+	a, b = np.polyfit(idx[ok], t[ok], 1)
+	filled = np.interp(idx, idx[ok], t[ok])
+	edge = (idx < idx[ok][0]) | (idx > idx[ok][-1])
+	filled[edge] = a * idx[edge] + b
+	return filled
 
 
 def _meta(row: dict) -> dict:
