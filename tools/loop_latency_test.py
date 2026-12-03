@@ -54,8 +54,13 @@ def open_camera(serial: str | None, exposure_us: float, gain_db: float, fps: flo
 	# Why: without --serial pick the camera that can run fastest (the '200 Hz' one).
 	best, best_fps = None, -1.0
 	for d in cams:
-		cam = pylon.InstantCamera(tl.CreateDevice(d))
-		cam.Open()
+		try:
+			cam = pylon.InstantCamera(tl.CreateDevice(d))
+			cam.Open()
+		except Exception as e:
+			# Why: a mocap recording or pylon Viewer may hold a camera; skip it, don't crash.
+			print(f"  skip {d.GetModelName()} {d.GetSerialNumber()}: {str(e).splitlines()[0][:90]}")
+			continue
 		_configure(cam, exposure_us, gain_db, fps)
 		f = _get(cam, "ResultingFrameRate", 0.0)
 		if f > best_fps:
@@ -64,6 +69,8 @@ def open_camera(serial: str | None, exposure_us: float, gain_db: float, fps: flo
 			best, best_fps = cam, f
 		else:
 			cam.Close()
+	if best is None:
+		sys.exit("no camera could be opened — close pylon Viewer / other recordings, or pass --serial")
 	print(f"camera {_get(best, 'DeviceModelName', '?')} serial {_get(best, 'DeviceSerialNumber', '?')}: "
 		f"{_get(best, 'Width', 0)}x{_get(best, 'Height', 0)} Mono8, exposure {_get(best, 'ExposureTime', 0):.0f} us, "
 		f"gain {_get(best, 'Gain', 0):.1f} dB, {best_fps:.1f} fps")
