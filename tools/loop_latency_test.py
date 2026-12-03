@@ -179,6 +179,29 @@ class ToyDetector:
 		return float(ce[j][0] / self.scale), float(ce[j][1] / self.scale)
 
 
+class MarkerDetector(ToyDetector):
+	"""Bright marker on the toy (white card, retroreflective tape) → pixels above a fixed
+	level → largest blob. Why: on the striped floor the toy's contrast with the background
+	flips stripe to stripe, so |frame − bg| snaps the centroid by one stripe pitch; a marker
+	brighter than any floor pixel does not care which stripe it is on."""
+
+	def __init__(self, bg: np.ndarray, level: int | None, min_area: int, scale: float) -> None:
+		super().__init__(bg, 0, min_area, scale)
+		# Why: auto level sits just above the brightest floor pixel in the toy-free background.
+		self.level = int(level) if level else int(min(250, np.percentile(self.bg, 99.99) + 12))
+
+	def find(self, img: np.ndarray) -> tuple[float, float] | None:
+		m = (self._small(img) > self.level).astype(np.uint8)
+		m = cv2.morphologyEx(m, cv2.MORPH_OPEN, self.k)
+		n, _, st, ce = cv2.connectedComponentsWithStats(m, connectivity=8)
+		if n <= 1:
+			return None
+		j = 1 + int(np.argmax(st[1:, 4]))
+		if st[j, 4] < self.min_area:
+			return None
+		return float(ce[j][0] / self.scale), float(ce[j][1] / self.scale)
+
+
 # ==========================================================================
 # gantry
 # ==========================================================================
@@ -286,7 +309,7 @@ def camera_stats(cam, sync: ClockSync, n: int = 400) -> dict:
 
 
 def one_trial(cam, det: ToyDetector, toy: Toy, sync: ClockSync, speed: float, move_px: float,
-		trace_s: float = 0.0) -> dict | None:
+		trace_s: float = 0.0, confirm: int = 2) -> dict | None:
 	f = None
 	for _ in range(3):
 		f = grab(cam)  # Why: decide on a fresh frame, not one buffered before the trial.
@@ -299,7 +322,7 @@ def one_trial(cam, det: ToyDetector, toy: Toy, sync: ClockSync, speed: float, mo
 	if p0 is None:
 		return {"error": "toy not found"}
 	sent, acked = toy.velocity(speed)
-	seen, trace = None, []
+	seen, trace, run_ = None, [], []
 	while time.perf_counter() - sent < 1.0:
 		g = grab(cam)
 		if g is None:
@@ -310,8 +333,11 @@ def one_trial(cam, det: ToyDetector, toy: Toy, sync: ClockSync, speed: float, mo
 			# Why: per-frame displacement vs time since command shows whether the visible
 			# toy lags the carriage (string/arm compliance) or detection is slow.
 			trace.append(((h if h is not None else g[2]) - sent, float(np.hypot(p[0] - p0[0], p[1] - p0[1]))))
-		if seen is None and p is not None and trace[-1][1] > move_px:
-			seen = g
+		# Why: one frame past the threshold can be a blob flicker; require confirm frames in a
+		# row and date the motion to the first of them.
+		run_ = run_ + [g] if (p is not None and trace[-1][1] > move_px) else []
+		if seen is None and len(run_) >= confirm:
+			seen = run_[0]
 		if seen is not None and time.perf_counter() - sent > trace_s:
 			break
 	toy.stop()
@@ -352,7 +378,11 @@ def run(args) -> dict:
 		print("building background (toy visits 5 positions)…")
 		bg = build_background(cam, toy, centre, args.bg_spread_mm)
 		cv2.imwrite(str(Path(args.out).with_suffix(".bg.png")), bg)
-		det = ToyDetector(bg, args.thr, args.min_area_px, args.scale)
+		if args.marker:
+			det = MarkerDetector(bg, args.marker_level, args.min_area_px, args.scale)
+			print(f"marker mode: pixels above {det.level} count as the marker")
+		else:
+			det = ToyDetector(bg, args.thr, args.min_area_px, args.scale)
 		f = grab(cam)
 		if f is None or det.find(f[0]) is None:
 			sys.exit("toy not detected at the start position — check lighting/--thr/--min-area-px; see *.bg.png")
@@ -380,7 +410,7 @@ def _trials(cam, det, toy, sync, args, centre) -> list[dict]:
 		sign = 1.0 if k % 2 == 0 else -1.0
 		toy.goto(centre - sign * 40)
 		time.sleep(args.settle_s)
-		r = one_trial(cam, det, toy, sync, sign * args.speed, args.move_px, args.trace_s) or {"error": "no frame"}
+		r = one_trial(cam, det, toy, sync, sign * args.speed, args.move_px, args.trace_s, args.confirm_frames) or {"error": "no frame"}
 		r["trial"] = k
 		rows.append(r)
 		msg = r.get("error") or f"loop {r['loop_ms']:.1f} ms, cmd->seen {r['to_seen_ms']:.1f} ms"
@@ -499,6 +529,9 @@ def main(argv=None) -> None:
 	p.add_argument("--speed", type=float, default=200.0, help="Y velocity mm/s during a trial")
 	p.add_argument("--move-px", type=float, default=2.0, help="toy centroid shift that counts as 'moved'")
 	p.add_argument("--thr", type=int, default=30, help="|frame - background| threshold")
+	p.add_argument("--marker", action="store_true", help="track a bright marker on the toy instead of background difference")
+	p.add_argument("--marker-level", type=int, default=None, help="grey level above which a pixel is marker (default: auto from background)")
+	p.add_argument("--confirm-frames", type=int, default=2, help="frames in a row past --move-px before motion counts as seen")
 	p.add_argument("--min-area-px", type=int, default=300)
 	p.add_argument("--scale", type=float, default=0.5, help="detect on a downscaled frame (speed)")
 	p.add_argument("--bg-spread-mm", type=float, default=200.0)
