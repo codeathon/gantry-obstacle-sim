@@ -500,6 +500,9 @@ def process_session(job: dict) -> dict:
 	vids = _videos(folder)
 	cams = [c for c in vids if (cams_wanted == ["all"] or c in cams_wanted) and _readable(vids[c]["video"])]
 	calibs = load_calib(Path(job["out_root"]))
+	if job.get("calib_from"):
+		# Why: when two rigs both match poorly, ECC can pick the wrong one; the operator knows.
+		calibs = [e for e in calibs if e.get("from_session") == job["calib_from"]] or calibs
 	ref = calibs[0]["ref_cam"]
 	if ref not in cams:
 		return _fail(out_dir, row, f"reference camera {ref} video missing/unreadable; have {sorted(vids)}")
@@ -786,7 +789,7 @@ def cmd_run(args) -> None:
 			missing.append(r["record_name"])
 			continue
 		jobs.append({"row": r, "folder": str(folder), "out_dir": str(od), "out_root": str(out),
-			"arena_mm": args.arena_mm, "cams": args.cams.split(",")})
+			"arena_mm": args.arena_mm, "cams": args.cams.split(","), "calib_from": args.calib_from})
 	print(f"{len(jobs)} sessions to process, {len(missing)} not found" + (f": {missing}" if missing else ""), flush=True)
 	with Pool(args.workers) as pool:
 		for k, res in enumerate(pool.imap_unordered(_safe_process, jobs), 1):
@@ -921,6 +924,7 @@ def main(argv=None) -> None:
 	r.add_argument("--cams", default=",".join(OVERHEAD_CAMS), help="camera serials to use, or 'all'")
 	r.add_argument("--only", help="comma list of animal_ids or record_names")
 	r.add_argument("--redo", action="store_true", help="reprocess sessions that already have summary.json")
+	r.add_argument("--calib-from", help="force the calibration entry made from this session (use with --only)")
 	s = sub.add_parser("summarize")
 	s.add_argument("--out", required=True)
 	args = p.parse_args(argv)
