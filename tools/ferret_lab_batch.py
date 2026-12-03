@@ -624,8 +624,10 @@ def cmd_calibrate(args) -> None:
 	bg = background(video, n)
 	cdir = Path(args.out) / "calib"
 	cdir.mkdir(parents=True, exist_ok=True)
-	cv2.imwrite(str(cdir / f"{ref}_bg.png"), bg.astype(np.uint8))
-	corners = json.loads(args.corners) if args.corners else REF_CORNERS
+	if args.pick:
+		corners = pick_corners(bg)
+	else:
+		corners = json.loads(args.corners) if args.corners else REF_CORNERS
 	cf = cdir / "calib.json"
 	old = json.loads(cf.read_text()) if cf.exists() else {"entries": []}
 	entries = old["entries"] if "entries" in old else [old]
@@ -642,6 +644,48 @@ def cmd_calibrate(args) -> None:
 	cv2.imwrite(str(cdir / f"calib_check_{_safe(args.session)}.jpg"), img)
 	print(f"wrote {cdir}/calib.json ({len(entries)} rig setups) and calib_check_{_safe(args.session)}.jpg — the yellow outline must sit on the floor edges.\n"
 		f"If not, rerun with --corners '[[x,y],[x,y],[x,y],[x,y]]' (full-res px, same corner order).")
+
+
+def pick_corners(bg: np.ndarray) -> list[list[float]]:
+	"""Click the 4 floor corners on the full-res background.
+
+	Why: each rig setup needs its own floor outline and only a person can tell
+	floor from skirting reliably. Order: the corner you want as (0,0), then
+	clockwise (W,0), (W,W), (0,W). z = undo, Enter = accept, Esc = abort.
+	"""
+	img0 = cv2.cvtColor(cv2.resize(bg.astype(np.uint8), None, fx=1 / SCALE, fy=1 / SCALE), cv2.COLOR_GRAY2BGR)
+	pts: list[list[float]] = []
+	labels = ["(0,0)", "(W,0)", "(W,W)", "(0,W)"]
+
+	def on_mouse(ev, x, y, flags, _):
+		if ev == cv2.EVENT_LBUTTONDOWN and len(pts) < 4:
+			pts.append([float(x), float(y)])
+
+	win = "click floor corners: (0,0) then clockwise | z undo | Enter accept | Esc abort"
+	cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+	cv2.resizeWindow(win, 1024, 1024)
+	cv2.setMouseCallback(win, on_mouse)
+	while True:
+		img = img0.copy()
+		for k, (x, y) in enumerate(pts):
+			cv2.circle(img, (int(x), int(y)), 6, (0, 255, 255), -1)
+			cv2.putText(img, labels[k], (int(x) + 8, int(y) - 8), 0, 0.9, (0, 255, 255), 2)
+		if len(pts) == 4:
+			cv2.polylines(img, [np.int32(pts)], True, (0, 255, 255), 2)
+		else:
+			cv2.putText(img, f"click {labels[len(pts)]}", (20, 40), 0, 1.0, (0, 255, 255), 2)
+		cv2.imshow(win, img)
+		key = cv2.waitKey(30) & 0xFF
+		if key == ord("z") and pts:
+			pts.pop()
+		elif key in (13, 10) and len(pts) == 4:
+			break
+		elif key == 27:
+			cv2.destroyAllWindows()
+			sys.exit("aborted")
+	cv2.destroyAllWindows()
+	print("corners:", json.dumps([[round(x) for x in p] for p in pts]))
+	return pts
 
 
 def cmd_run(args) -> None:
@@ -790,6 +834,7 @@ def main(argv=None) -> None:
 	c.add_argument("--session", default="ferret_757_EyeCameras_P41_E13")
 	c.add_argument("--ref-cam", default=REF_CAM)
 	c.add_argument("--corners", help="JSON [[x,y]x4] full-res px for (0,0),(W,0),(W,W),(0,W)")
+	c.add_argument("--pick", action="store_true", help="click the 4 floor corners in a window (needs a display)")
 	r = sub.choices["run"]
 	r.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) // 4))
 	r.add_argument("--cams", default=",".join(OVERHEAD_CAMS), help="camera serials to use, or 'all'")
