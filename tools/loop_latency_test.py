@@ -211,6 +211,13 @@ class Toy:
 		self.lo = self.ax.settings.get("limit.min", L)
 		self.hi = self.ax.settings.get("limit.max", L)
 		self.accel = self.ax.settings.get("accel", Units.ACCELERATION_MILLIMETRES_PER_SECOND_SQUARED)
+		# Why: a previous stall (FS) leaves a fault flag that blocks or confuses the next move.
+		try:
+			flags = self.ax.warnings.clear_flags()
+			if flags:
+				print(f"cleared Y warning flags: {sorted(flags)}")
+		except Exception:
+			pass
 		self.maxspeed = self.ax.settings.get("maxspeed", Units.VELOCITY_MILLIMETRES_PER_SECOND)
 		print(f"zaber {self.dev.name}: moving Y = axis {self.y_num} (X lockstep axes {x_axes or 'none'}), "
 			f"travel {self.lo:.0f}-{self.hi:.0f} mm, stored accel {self.accel:.0f} mm/s², maxspeed {self.maxspeed:.0f} mm/s")
@@ -218,8 +225,12 @@ class Toy:
 	def pos(self) -> float:
 		return self.ax.get_position(self.U.LENGTH_MILLIMETRES)
 
-	def goto(self, mm: float) -> None:
-		self.ax.move_absolute(mm, self.U.LENGTH_MILLIMETRES, wait_until_idle=True)
+	def goto(self, mm: float, speed: float = 300.0, accel: float = 1000.0) -> None:
+		# Why: stored defaults (2.6 m/s) stalled Y on the rig; positioning is not what we test.
+		U = self.U
+		self.ax.move_absolute(mm, U.LENGTH_MILLIMETRES, wait_until_idle=True,
+			velocity=speed, velocity_unit=U.VELOCITY_MILLIMETRES_PER_SECOND,
+			acceleration=accel, acceleration_unit=U.ACCELERATION_MILLIMETRES_PER_SECOND_SQUARED)
 
 	def velocity(self, mm_s: float) -> tuple[float, float]:
 		"""Returns (sent_s, acked_s). move_velocity returns when the X-MCC replies."""
