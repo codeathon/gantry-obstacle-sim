@@ -1,11 +1,10 @@
 {
-	"_comment": "Soft keep-away hunt. Ace AOI/exposure/fps come from camera_config.json (pylon-track).",
+	"_comment": "Soft keep-away hunt. Ace AOI/exposure/fps come from camera_config.json (pylon-track). Camera transfer, Zaber command RTT and motion onset come from config/loop_latency.json (measured; regenerate with tools/import_loop_latency.py). Add usb_transfer_ms / command_rtt_ms / motion_onset_ms here only to override.",
 	"camera": {
 		"model": "a2A1920-160umPRO",
 		"gsd_mm_per_px": 1.035,
 		"mount_height_mm": 1200,
 		"lens_mm": 4,
-		"usb_transfer_ms": 1.5,
 		"tracking_pipeline_ms": 1.2,
 		"grab_strategy": "LatestImageOnly"
 	},
@@ -25,7 +24,6 @@
 	},
 	"zaber": {
 		"comm": "usb_cdc",
-		"command_rtt_ms": 4.0,
 		"max_speed_mm_s": 1400.0,
 		"max_accel_mm_s2": 2500.0,
 		"home_x_mm": 993.6,

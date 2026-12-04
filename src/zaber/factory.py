@@ -56,6 +56,7 @@ def _open_simulated_gantry(cfg: object) -> Gantry:
 		zb.command_rtt_ms,
 		cam.width_mm,
 		cam.height_mm,
+		motion_onset_ms=getattr(zb, "motion_onset_ms", None),
 	)
 	gantry.connect()
 	return gantry

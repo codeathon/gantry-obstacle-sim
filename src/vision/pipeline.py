@@ -17,6 +17,7 @@ class TrackingPipeline:
 		fps: float = 200.0,
 		detector: AnimalDetector | None = None,
 		ground: GroundCam | None = None,
+		exclude_mm: float | None = None,
 	) -> None:
 		# Why: pylon-track pos_mm = pos_px * GSD unless Charuco ground is loaded.
 		self._gsd = gsd_mm_per_px
@@ -28,7 +29,10 @@ class TrackingPipeline:
 		self._miss = 0
 		self._max_coast = 30
 		# Why: tests shrink warmup/exclude; live Ace uses AnimalDetector defaults.
-		self._detector = detector or AnimalDetector(gsd_mm_per_px=gsd_mm_per_px)
+		# exclude_mm: SimConfig.ferret_exclude_mm (measured toy + follow error), else default.
+		self._detector = detector or AnimalDetector(
+			gsd_mm_per_px=gsd_mm_per_px, **({"exclude_mm": exclude_mm} if exclude_mm else {})
+		)
 
 	def process(
 		self,

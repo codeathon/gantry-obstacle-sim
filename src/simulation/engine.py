@@ -87,7 +87,9 @@ class HuntSim:
 			height_mm=height_mm,
 			period_ms=self.cfg.control_period_ms,
 			stale_ms=self.cfg.stale_frame_ms,
-			pipeline=TrackingPipeline(gsd, cam.frame_rate_fps, ground=ground),
+			pipeline=TrackingPipeline(
+				gsd, cam.frame_rate_fps, ground=ground, exclude_mm=self.cfg.ferret_exclude_mm
+			),
 		)
 		exp.start()
 		return exp

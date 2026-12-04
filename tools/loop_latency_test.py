@@ -180,18 +180,19 @@ class ToyDetector:
 
 
 class MarkerDetector(ToyDetector):
-	"""Bright marker on the toy (white card, retroreflective tape) → pixels above a fixed
-	level → largest blob. Why: on the striped floor the toy's contrast with the background
-	flips stripe to stripe, so |frame − bg| snaps the centroid by one stripe pitch; a marker
-	brighter than any floor pixel does not care which stripe it is on."""
+	"""Marker on the toy brighter (or darker) than every floor pixel → threshold → largest
+	blob. Why: on the striped floor the toy's contrast with the background flips stripe to
+	stripe, so |frame − bg| snaps the centroid by one stripe pitch; a marker outside the
+	floor's grey range does not care which stripe it is on."""
 
-	def __init__(self, bg: np.ndarray, level: int | None, min_area: int, scale: float) -> None:
+	def __init__(self, bg: np.ndarray, level: int, min_area: int, scale: float, bright: bool = True) -> None:
 		super().__init__(bg, 0, min_area, scale)
-		# Why: auto level sits just above the brightest floor pixel in the toy-free background.
-		self.level = int(level) if level else int(min(250, np.percentile(self.bg, 99.99) + 25))
+		self.level = int(level)
+		self.bright = bright
 
 	def find(self, img: np.ndarray) -> tuple[float, float] | None:
-		m = (self._small(img) > self.level).astype(np.uint8)
+		s = self._small(img)
+		m = ((s > self.level) if self.bright else (s < self.level)).astype(np.uint8)
 		m = cv2.morphologyEx(m, cv2.MORPH_OPEN, self.k)
 		n, _, st, ce = cv2.connectedComponentsWithStats(m, connectivity=8)
 		if n <= 1:
@@ -200,6 +201,45 @@ class MarkerDetector(ToyDetector):
 		if st[j, 4] < self.min_area:
 			return None
 		return float(ce[j][0] / self.scale), float(ce[j][1] / self.scale)
+
+
+MARKER_MIN_MARGIN = 12  # grey levels between the marker and the nearest floor pixel
+
+
+def calibrate_marker(bg: np.ndarray, img: np.ndarray, args) -> tuple[MarkerDetector, dict]:
+	"""Measure the toy's marker in this run's frame and set the threshold between it and the
+	floor. Why: the toy's tape/card changes between sessions; a fixed level would silently
+	start tracking stripes or lose the marker."""
+	coarse = ToyDetector(bg, args.thr, args.min_area_px, 1.0)
+	d = cv2.absdiff(img.astype(np.int16), coarse.bg).astype(np.uint8)
+	n, lab, st, _ = cv2.connectedComponentsWithStats((d > args.thr).astype(np.uint8), connectivity=8)
+	if n <= 1:
+		sys.exit("toy not visible against the background at the start position — see *.bg.png")
+	j = 1 + int(np.argmax(st[1:, 4]))
+	toy_px = img[lab == j].astype(float)
+	# Why: compare with the floor the toy will cross (its rows, inner 80 % of columns),
+	# not the dark walls and frame at the image edges.
+	y0, h, w = st[j, 1], st[j, 3], img.shape[1]
+	band = bg[max(0, y0 - 2 * h): y0 + 3 * h, w // 10: w - w // 10]
+	floor_hi, floor_lo = np.percentile(band, 99.99), np.percentile(band, 0.01)
+	mark_hi, mark_lo = np.percentile(toy_px, 90), np.percentile(toy_px, 10)
+	bright = (mark_hi - floor_hi) >= (floor_lo - mark_lo)
+	margin = (mark_hi - floor_hi) if bright else (floor_lo - mark_lo)
+	if args.marker_level:
+		level = args.marker_level
+	elif margin < MARKER_MIN_MARGIN:
+		sys.exit(f"marker too close to the floor (margin {margin:.0f} grey levels, need {MARKER_MIN_MARGIN}): "
+			f"floor {floor_lo:.0f}–{floor_hi:.0f}, toy {mark_lo:.0f}–{mark_hi:.0f}. Use brighter (retroreflective) "
+			"or blacker (matte) tape, or force --marker-level.")
+	else:
+		level = (floor_hi + mark_hi) / 2 if bright else (floor_lo + mark_lo) / 2
+	area = int(((img > level) if bright else (img < level)).sum())
+	# Why: a small tape patch can be under the toy-blob minimum; keep a third of what was seen.
+	det = MarkerDetector(bg, int(round(level)), min(args.min_area_px, max(20, area // 3)), args.scale, bright)
+	return det, {"polarity": "bright" if bright else "dark", "level": int(round(level)),
+		"margin_grey": round(float(margin), 1), "floor_grey": [round(float(floor_lo)), round(float(floor_hi))],
+		"toy_grey_p10_p90": [round(float(mark_lo)), round(float(mark_hi))], "marker_area_px": area,
+		"toy_area_px": int(toy_px.size)}
 
 
 # ==========================================================================
@@ -378,13 +418,11 @@ def run(args) -> dict:
 		print("building background (toy visits 5 positions)…")
 		bg = build_background(cam, toy, centre, args.bg_spread_mm)
 		cv2.imwrite(str(Path(args.out).with_suffix(".bg.png")), bg)
-		if args.marker:
-			det = MarkerDetector(bg, args.marker_level, args.min_area_px, args.scale)
-			print(f"marker mode: pixels above {det.level} count as the marker")
-		else:
-			det = ToyDetector(bg, args.thr, args.min_area_px, args.scale)
 		f = grab(cam)
-		if f is None or det.find(f[0]) is None:
+		if f is None:
+			sys.exit("no camera frame")
+		det, marker = _detector(bg, f[0], args)
+		if det.find(f[0]) is None:
 			sys.exit("toy not detected at the start position — check lighting/--thr/--min-area-px; see *.bg.png")
 		_save_check(f[0], det, Path(args.out).with_suffix(".check.png"))
 		px_per_mm = _px_per_mm(cam, det, toy, centre)
@@ -401,7 +439,24 @@ def run(args) -> dict:
 		toy.close()
 		cam.StopGrabbing()
 		cam.Close()
-	return _report(args, sync, cstats, t_det, trials, enc, toy, px_per_mm)
+	return _report(args, sync, cstats, t_det, trials, enc, toy, px_per_mm, marker)
+
+
+def _detector(bg: np.ndarray, img: np.ndarray, args):
+	if not args.marker:
+		return ToyDetector(bg, args.thr, args.min_area_px, args.scale), None
+	det, marker = calibrate_marker(bg, img, args)
+	print(f"marker mode: {marker['polarity']} marker, threshold {marker['level']}, "
+		f"margin {marker['margin_grey']} grey levels over the floor")
+	return det, marker
+
+
+def _marker_mm(marker: dict | None, px_per_mm) -> dict | None:
+	# Why: the toy's footprint sets how big a disc the ferret detector must ignore.
+	if not marker or not px_per_mm:
+		return marker
+	area_mm2 = marker["toy_area_px"] / px_per_mm ** 2
+	return {**marker, "toy_diameter_mm": round(float(2 * np.sqrt(area_mm2 / np.pi)), 1)}
 
 
 def _trials(cam, det, toy, sync, args, centre) -> list[dict]:
@@ -453,7 +508,7 @@ def _buildup_ms(dist_mm: float, accel: float) -> float:
 	return float(np.sqrt(2.0 * dist_mm / accel) * 1e3) if accel and accel > 0 else 0.0
 
 
-def _report(args, sync, cstats, t_det, trials, enc, toy, px_per_mm) -> dict:
+def _report(args, sync, cstats, t_det, trials, enc, toy, px_per_mm, marker=None) -> dict:
 	ok = [t for t in trials if "error" not in t]
 	col = lambda k: [t[k] for t in ok if t.get(k) is not None]
 	seen_mm = args.move_px / px_per_mm if px_per_mm else None
@@ -464,6 +519,7 @@ def _report(args, sync, cstats, t_det, trials, enc, toy, px_per_mm) -> dict:
 			"px_per_mm": round(px_per_mm, 3) if px_per_mm else None, "moved_threshold_mm": round(seen_mm, 2) if seen_mm else None,
 			"accel_buildup_ms_camera": round(b_seen, 1), "accel_buildup_ms_encoder": round(b_enc, 1)},
 		"camera": cstats,
+		"marker": _marker_mm(marker, px_per_mm),
 		"clock_sync_uncertainty_ms": getattr(sync, "uncertainty_ms", None),
 		"detect_ms_static_frame": _pct(t_det),
 		"trials_ok": len(ok), "trials_failed": len(trials) - len(ok),
@@ -529,8 +585,8 @@ def main(argv=None) -> None:
 	p.add_argument("--speed", type=float, default=200.0, help="Y velocity mm/s during a trial")
 	p.add_argument("--move-px", type=float, default=2.0, help="toy centroid shift that counts as 'moved'")
 	p.add_argument("--thr", type=int, default=30, help="|frame - background| threshold")
-	p.add_argument("--marker", action="store_true", help="track a bright marker on the toy instead of background difference")
-	p.add_argument("--marker-level", type=int, default=None, help="grey level above which a pixel is marker (default: auto from background)")
+	p.add_argument("--marker", action="store_true", help="track a marker on the toy (bright or dark, measured each run) instead of background difference")
+	p.add_argument("--marker-level", type=int, default=None, help="force the marker threshold (default: measured each run between the floor and the toy)")
 	p.add_argument("--confirm-frames", type=int, default=2, help="frames in a row past --move-px before motion counts as seen")
 	p.add_argument("--min-area-px", type=int, default=300)
 	p.add_argument("--scale", type=float, default=0.5, help="detect on a downscaled frame (speed)")

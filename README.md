@@ -13,10 +13,12 @@ The ferret is the **live Ace blob** when `PREY_ACE=1` finds a camera, otherwise 
 | Sensor | a2A1920-160umPRO, Mono8 1920×1200, 1.2 m, 4 mm, GSD 1.035 mm/px | FOV 1987 × 1242 mm |
 | Exposure | `config/camera_config.json` (pylon-track) | 3000 µs |
 | Frame rate | pylon-track | 200 fps |
-| USB3 transfer | model of 1920×1200 Mono8 | 1.5 ms |
+| Camera readout + USB | measured, `config/loop_latency.json` | 5.8 ms (7.8 ms exposure-start → host at 2 ms exposure) |
 | Tracking | MOG2 + associator budget | 1.2 ms |
 | Chase loop | `ChaseController` | 50 Hz (20 ms) |
-| Zaber RTT | X-MCC USB CDC | 4 ms |
+| Zaber RTT | measured (FTDI, `latency_timer` = 1) | 11.0 ms |
+| Command → carriage moving | measured (encoder) | 21.2 ms |
+| Carriage → toy visibly moving | measured (marker on the toy) | ~10 ms |
 | Soft keep-away | preferred / min gap (from `config/ferret_profile.json`) / max engage speed | ~435 / ~156 mm / ≤480 mm/s |
 | Wall margin | edge dodge band | 280 mm |
 
@@ -36,6 +38,18 @@ Open http://127.0.0.1:8765 — **S** start trial, **E** end, **R** reset.
 ```bash
 PYTHONPATH=src pytest
 ```
+
+## Measured loop latency
+
+`tools/loop_latency_test.py` times the real loop on the rig — camera frame → OpenCV finds the toy → Zaber command → toy moves — and `tools/import_loop_latency.py` writes the medians to `config/loop_latency.json`, which `load_sim_config()` uses for camera transfer, Zaber RTT and motion onset (a key in `sim.json` overrides). Re-run both after changing the toy, its tape, the camera or the USB adapter:
+
+```bash
+echo 1 | sudo tee /sys/bus/usb-serial/devices/ttyUSB0/latency_timer   # FTDI default 16 ms doubles the RTT
+python tools/loop_latency_test.py --port /dev/ttyUSB0 --serial <cam> --marker --settle-s 1.0 --trace-s 0.5 --out run1
+python tools/import_loop_latency.py run1.json
+```
+
+`--marker` needs a patch on the toy that is brighter or darker than every floor pixel (white card, retroreflective tape, matte black). It is measured each run and the test stops if it is too close to the floor; on the striped arena floor, plain background difference snaps the toy position by one stripe. The toy's measured size and how far it trails the encoder widen the disc the ferret detector ignores (never below 150 mm). Only Y has been measured so far.
 
 ## Real Zaber X-MCC
 

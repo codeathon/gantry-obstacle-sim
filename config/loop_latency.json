@@ -1,0 +1,21 @@
+{
+	"measured": "2026-12-03",
+	"source": "loop_latency_marker.json, loop_latency_marker2.json (tools/loop_latency_test.py)",
+	"axis": "Y",
+	"camera": {
+		"exposure_ms": 2.0,
+		"frame_interval_ms": 5.91
+	},
+	"median_ms": {
+		"capture": 7.77,
+		"detect": 0.98,
+		"decide": 1.22,
+		"command_rtt": 11.04,
+		"motion_onset": 21.2
+	},
+	"toy": {
+		"lag_ms": 10.2,
+		"error_p90_mm": 9.45,
+		"diameter_mm": null
+	}
+}

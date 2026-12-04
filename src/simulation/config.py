@@ -8,6 +8,7 @@ from pathlib import Path
 
 from chase.config import ChasePolicyConfig
 from characterize.profile import FerretProfile, profile_from_spec
+from simulation.latency import LoopLatency, load_loop_latency
 
 
 def _default_config_path() -> Path:
@@ -70,6 +71,9 @@ class ZaberConfig:
 	y_axis: int = 2
 	lockstep_group: int = 0
 	poll_min_ms: float = 20.0
+	# Why: the X-MCC acks in ~11 ms but the carriage starts ~21 ms after the command;
+	# the sim must move then, not at the ack. None = same as command_rtt_ms.
+	motion_onset_ms: float | None = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +88,13 @@ class SimConfig:
 	ferret: FerretProfile | None = None
 	# Why: open_gantry(cfg) can build SimulatedGantry without a serial port.
 	fake: bool = True
+	# Why: measured camera→Zaber timing (config/loop_latency.json); None = not measured yet.
+	latency: LoopLatency | None = None
+
+	@property
+	def ferret_exclude_mm(self) -> float | None:
+		# Why: the ferret detector must ignore the measured toy plus how far it trails the encoder.
+		return self.latency.ferret_exclude_mm() if self.latency else None
 
 
 def load_sim_config(path: Path | None = None) -> SimConfig:
@@ -92,18 +103,29 @@ def load_sim_config(path: Path | None = None) -> SimConfig:
 	raw = json.loads(cfg_path.read_text(encoding="utf-8"))
 	ch = raw["chase_policy"]
 	ferret = profile_from_spec(ch.get("ferret_profile", "worst_case"))
+	lat = load_loop_latency()
 	return SimConfig(
-		camera=_camera_timing(raw["camera"]),
+		camera=_camera_timing(raw["camera"], lat),
 		chase=_chase_policy(ch, ferret),
-		zaber=_zaber_config(raw["zaber"]),
+		zaber=_zaber_config(raw["zaber"], lat),
 		control_period_ms=int(raw["control"]["period_ms"]),
 		stale_frame_ms=float(raw["control"]["stale_frame_ms"]),
 		trial_timeout_s=float(raw["trial"]["timeout_s"]),
 		ferret=ferret,
+		latency=lat,
 	)
 
 
-def _camera_timing(cam: dict) -> CameraTiming:
+def _measured(raw: dict, key: str, measured: float | None) -> float:
+	# Why: a sim.json key overrides (what-if runs); otherwise the rig's measured number.
+	if key in raw:
+		return float(raw[key])
+	if measured is None:
+		raise KeyError(f"{key}: not in sim.json and config/loop_latency.json is missing")
+	return float(measured)
+
+
+def _camera_timing(cam: dict, lat: LoopLatency | None = None) -> CameraTiming:
 	# Why: Ace AOI/exposure/fps come from pylon-track JSON so the two files cannot drift.
 	from basler.load import load_camera_config
 	from basler.optics import ACE_MODEL, GSD_MM_PX, LENS_MM, MOUNT_HEIGHT_MM
@@ -116,7 +138,7 @@ def _camera_timing(cam: dict) -> CameraTiming:
 		gsd_mm_per_px=float(cam.get("gsd_mm_per_px", GSD_MM_PX)),
 		exposure_us=float(ace.exposure_time_us),
 		frame_rate_fps=float(ace.frame_rate_fps),
-		usb_transfer_ms=float(cam["usb_transfer_ms"]),
+		usb_transfer_ms=_measured(cam, "usb_transfer_ms", lat and lat.usb_transfer_ms),
 		tracking_pipeline_ms=float(cam["tracking_pipeline_ms"]),
 		mount_height_mm=float(cam.get("mount_height_mm", MOUNT_HEIGHT_MM)),
 		lens_mm=float(cam.get("lens_mm", LENS_MM)),
@@ -145,9 +167,9 @@ def _chase_policy(ch: dict, ferret: FerretProfile) -> ChasePolicyConfig:
 	)
 
 
-def _zaber_config(zb: dict) -> ZaberConfig:
+def _zaber_config(zb: dict, lat: LoopLatency | None = None) -> ZaberConfig:
 	return ZaberConfig(
-		command_rtt_ms=float(zb["command_rtt_ms"]),
+		command_rtt_ms=_measured(zb, "command_rtt_ms", lat and lat.command_rtt_ms),
 		max_speed_mm_s=float(zb["max_speed_mm_s"]),
 		max_accel_mm_s2=float(zb["max_accel_mm_s2"]),
 		home_x_mm=float(zb["home_x_mm"]),
@@ -160,4 +182,5 @@ def _zaber_config(zb: dict) -> ZaberConfig:
 		y_axis=int(zb.get("y_axis", 2)),
 		lockstep_group=int(zb.get("lockstep_group", 0)),
 		poll_min_ms=float(zb.get("poll_min_ms", 20.0)),
+		motion_onset_ms=_measured(zb, "motion_onset_ms", lat and lat.motion_onset_ms) if ("motion_onset_ms" in zb or lat) else None,
 	)

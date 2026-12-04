@@ -54,6 +54,7 @@ class SimulatedGantry:
 		rtt_ms: float,
 		width_mm: float,
 		height_mm: float,
+		motion_onset_ms: float | None = None,
 	) -> None:
 		self.x_mm = x_mm
 		self.y_mm = y_mm
@@ -62,6 +63,8 @@ class SimulatedGantry:
 		self.max_speed = max_speed_mm_s
 		self.max_accel = max_accel_mm_s2
 		self.rtt_s = rtt_ms * 1e-3
+		# Why: the X-MCC acks after rtt but the carriage starts later (measured ~21 ms).
+		self.onset_s = (motion_onset_ms if motion_onset_ms is not None else rtt_ms) * 1e-3
 		self.width_mm = width_mm
 		self.height_mm = height_mm
 		self._mode = "idle"
@@ -156,18 +159,18 @@ class SimulatedGantry:
 		accel = accel if accel > 0 else self.max_accel
 		self._log("move_absolute", f"p=({x_mm:.1f},{y_mm:.1f}) v={speed:.0f} wait={wait_until_idle}")
 		self._pending.append(
-			_Pending(self.t_s + self.rtt_s, "abs", x=x_mm, y=y_mm, speed=speed, accel=accel)
+			_Pending(self.t_s + self.onset_s, "abs", x=x_mm, y=y_mm, speed=speed, accel=accel)
 		)
 		if wait_until_idle:
 			self._drain_blocking()
 
 	def move_velocity(self, vx_mm_s: float, vy_mm_s: float) -> None:
 		self._log("move_velocity", f"v=({vx_mm_s:.0f},{vy_mm_s:.0f}) mm/s")
-		self._pending.append(_Pending(self.t_s + self.rtt_s, "vel", vx=vx_mm_s, vy=vy_mm_s))
+		self._pending.append(_Pending(self.t_s + self.onset_s, "vel", vx=vx_mm_s, vy=vy_mm_s))
 
 	def stop(self) -> None:
 		self._log("stop", "decelerate to 0")
-		self._pending.append(_Pending(self.t_s + self.rtt_s, "stop"))
+		self._pending.append(_Pending(self.t_s + self.onset_s, "stop"))
 
 	def api_log(self) -> list[ApiCall]:
 		# Why: HuntSim snapshot uses the same helper as ZaberGantry.
