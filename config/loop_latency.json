@@ -1,30 +1,39 @@
 {
 	"measured": "2026-12-03",
-	"source": "Y: loop_latency_marker.json, loop_latency_marker2.json (tools/loop_latency_test.py)",
-	"axis": "Y",
+	"source": "X: loop_latency_x.json; Y: loop_latency_marker.json, loop_latency_marker2.json, loop_latency_y3.json (tools/loop_latency_test.py)",
+	"axis": "X,Y",
 	"camera": {
 		"exposure_ms": 2.0,
 		"frame_interval_ms": 5.91
 	},
 	"median_ms": {
-		"capture": 7.77,
+		"capture": 7.76,
 		"detect": 0.98,
 		"decide": 1.22,
-		"command_rtt": 11.04,
-		"motion_onset": 21.2
+		"motion_onset": 23.14,
+		"command_rtt": 13.09
 	},
 	"toy": {
-		"lag_ms": 10.2,
-		"error_p90_mm": 9.45,
-		"diameter_mm": null
+		"lag_ms": 14.5,
+		"error_p90_mm": 11.3,
+		"diameter_mm": 51.6
 	},
 	"per_axis": {
+		"X": {
+			"motion_onset_ms": 23.14,
+			"command_rtt_ms": 13.09,
+			"toy_lag_ms": 14.5,
+			"toy_error_p90_mm": 11.3,
+			"toy_diameter_mm": 51.6,
+			"source": "loop_latency_x.json"
+		},
 		"Y": {
-			"motion_onset_ms": 21.2,
-			"toy_lag_ms": 10.2,
-			"toy_error_p90_mm": 9.45,
-			"toy_diameter_mm": null,
-			"source": "loop_latency_marker.json, loop_latency_marker2.json"
+			"motion_onset_ms": 21.19,
+			"command_rtt_ms": 11.07,
+			"toy_lag_ms": 10.3,
+			"toy_error_p90_mm": 7.8,
+			"toy_diameter_mm": 41.4,
+			"source": "loop_latency_marker.json, loop_latency_marker2.json, loop_latency_y3.json"
 		}
 	}
 }

@@ -95,6 +95,8 @@ def _axis_entry(runs: list[dict]) -> dict:
 	toys = [r["toy"] for r in runs if r.get("toy")]
 	diam = [(r.get("marker") or {}).get("toy_diameter_mm") for r in runs]
 	return {"motion_onset_ms": _med([r["median"]["motion_onset"] for r in runs]),
+		# Why: lockstep X sends to two motors and replies later than Y.
+		"command_rtt_ms": _med([r["median"]["command_rtt"] for r in runs]),
 		"toy_lag_ms": _med([t["lag_ms"] for t in toys]),
 		"toy_error_p90_mm": _med([t["error_p90_mm"] for t in toys]),
 		"toy_diameter_mm": _med(diam),
@@ -108,8 +110,9 @@ def pool(runs: list[dict], previous: dict | None = None) -> dict:
 	for ax in sorted({r["axis"] for r in runs}):
 		per_axis[ax] = _axis_entry([r for r in runs if r["axis"] == ax])
 	worst = lambda k: max((v[k] for v in per_axis.values() if v.get(k) is not None), default=None)
-	median = {k: _med([r["median"][k] for r in runs]) for k in STAGES if k != "motion_onset"}
+	median = {k: _med([r["median"][k] for r in runs]) for k in STAGES if k not in ("motion_onset", "command_rtt")}
 	median["motion_onset"] = worst("motion_onset_ms")
+	median["command_rtt"] = worst("command_rtt_ms")
 	return {
 		"measured": dt.date.today().isoformat(),
 		"source": "; ".join(f"{ax}: {v['source']}" for ax, v in sorted(per_axis.items())) + " (tools/loop_latency_test.py)",
