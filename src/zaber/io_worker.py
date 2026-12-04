@@ -13,8 +13,14 @@ queued: the gantry sends it directly (zaber_motion is safe to call from two thre
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
+
+# Why: on the rig (4 Dec 2026) an 11 ms X-MCC round trip took ~37 ms from this thread while
+# the camera loop ran at 148 fps — the reply waits for the GIL, handed over only every 5 ms
+# by default, several times per call. 1 ms hand-overs cut that wait at little cost.
+SWITCH_INTERVAL_S = 0.001
 
 
 class GantryIo(threading.Thread):
@@ -42,6 +48,8 @@ class GantryIo(threading.Thread):
 		self.join(timeout)
 
 	def run(self) -> None:
+		if sys.getswitchinterval() > SWITCH_INTERVAL_S:
+			sys.setswitchinterval(SWITCH_INTERVAL_S)
 		while self._running:
 			try:
 				self._send_pending()
