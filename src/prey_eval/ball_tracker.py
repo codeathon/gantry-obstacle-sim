@@ -66,6 +66,15 @@ class BallTracker:
 		self.n += 1
 		self.bg = img if self.bg is None else self.bg + (img - self.bg) / min(self.n, 50)
 
+	def learn_median(self, frames: list[CameraFrame]) -> None:
+		"""Empty arena from frames with the ball at different spots: the per-pixel median
+		drops the ball as long as it covered each pixel in under half of the frames."""
+		import numpy as np
+
+		stack = np.stack([self._img(f) for f in frames])
+		self.bg = np.median(stack, axis=0).astype(stack.dtype)
+		self.n = len(frames)
+
 	def update(self, frame: CameraFrame, toy_mm: tuple[float, float], toy_r_mm: float):
 		"""Ball centre in arena mm, or None."""
 		import numpy as np

@@ -134,7 +134,9 @@ def _circ_mean(angles: list[float]) -> tuple[float, float]:
 def fit_heading(stats: list[tuple[float, LegStats]]) -> tuple[float, int, float]:
 	"""Legs as (sphero heading, stats) → (heading_zero_deg, handedness, residual_deg)."""
 	if not stats:
-		raise ValueError("no usable calibration legs (Sphero not seen moving)")
+		raise ValueError("no usable calibration legs: the camera never saw the Sphero move. Check it "
+			"is awake and charged, and that it was out of view while the empty arena was learned "
+			"(or use --no-lift when nobody is at the rig).")
 	best = None
 	for hand in (1, -1):
 		zero, res = _circ_mean([st.course_deg - hand * h for h, st in stats])

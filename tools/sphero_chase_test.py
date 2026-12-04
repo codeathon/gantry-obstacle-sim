@@ -80,6 +80,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
 	p.add_argument("--render-width", type=int, default=640, help="dry run: rendered camera width (px)")
 	p.add_argument("--no-prompt", action="store_true",
 		help="live: do not ask to lift/place the ball (it must then be off the floor at start)")
+	p.add_argument("--no-lift", action="store_true",
+		help="nobody at the rig: learn the empty arena by driving the ball to a few spots instead of lifting it")
 	p.add_argument("--profile", action="store_true",
 		help="profile the run (cProfile); writes profile.txt with the slowest calls into the run folder")
 	p.add_argument("--note", default="")
@@ -116,7 +118,7 @@ def main(argv: list[str] | None = None) -> dict:
 		strict_check=a.strict_check, battery_min_pct=a.battery_min, standoff_mm=a.standoff_mm, seed=a.seed,
 		# Why: a dry run must not overwrite the real Sphero's stored calibration.
 		cal_path=results / "sphero_calibration.json" if a.dry_run else None,
-		prompt=None if a.dry_run or a.no_prompt else input, policy_pursuer=a.policy_vs,
+		prompt=None if a.dry_run or a.no_prompt else input, policy_pursuer=a.policy_vs, no_lift=a.no_lift,
 		policy_overrides={k: v for k, v in (("tease_band_mm", a.tease_band_mm), ("lure_beyond_mm", a.lure_beyond_mm)) if v is not None})
 	prof = None
 	if a.profile:

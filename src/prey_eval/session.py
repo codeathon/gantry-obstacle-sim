@@ -27,6 +27,11 @@ from sphero.wall_learn import WallLearner
 from sphero.walls import inset
 
 
+NO_LIFT_SPOTS = 7
+NO_LIFT_UNITS = 70  # ~200 mm/s on the Mini (calibrated table): a ~100 mm hop
+NO_LIFT_HOP_S = 0.5
+
+
 @dataclass
 class SessionOptions:
 	script: list[Segment]
@@ -51,6 +56,9 @@ class SessionOptions:
 	# measured Sphero, so the toy plays at the edge of what the ball can actually catch.
 	policy_pursuer: str = "ferret"
 	policy_overrides: dict = field(default_factory=dict)  # EngageConfig fields, e.g. tease_band_mm
+	# Learn the empty arena without lifting the ball (operator away from the rig): drive it
+	# to several spots and take the per-pixel median (see _warmup_no_lift).
+	no_lift: bool = False
 
 
 @dataclass
@@ -134,6 +142,9 @@ class Session:
 	def _warmup(self) -> None:
 		"""Both trackers must learn the empty arena: AnimalDetector takes its first frame as
 		its background, so a ball in it would leave a same-sized ghost where it stood."""
+		if self.o.no_lift:
+			self._warmup_no_lift()
+			return
 		self._place(False)
 		self._learning = True
 		frames: list[float] = []
@@ -143,6 +154,31 @@ class Session:
 		self._loop_rate(frames)
 		self._place(True)
 		self.event("session", "placed")
+		self.run_for(0.3, lambda tk: None)
+
+	def _warmup_no_lift(self) -> None:
+		"""Why: with nobody at the rig the ball cannot be lifted out of view. Drive it in a
+		star of short hops (heading unknown yet, so the pattern is what matters), grab a
+		frame at each stop, and take the median; 7 spots ~100 mm apart leave each pixel
+		ball-free in most frames. The chase stack's own detector still learns with the ball
+		in view and may see a ghost at the start spot for a few seconds."""
+		r = self.rig
+		frames: list[float] = []
+		self.run_for(0.5, lambda tk: frames.append(tk.t) if tk.new_frame else None)
+		shots = []
+		for k in range(NO_LIFT_SPOTS):
+			r.sphero.roll((k * 360.0 * 3 / NO_LIFT_SPOTS) % 360.0, NO_LIFT_UNITS)
+			self.run_for(NO_LIFT_HOP_S, lambda tk: None)
+			r.sphero.stop()
+			self.run_for(0.5, lambda tk: frames.append(tk.t) if tk.new_frame else None)
+			if r.tap.last is not None:
+				shots.append(r.tap.last)
+		if len(shots) < 3:
+			raise Abort("no-lift warm-up: too few camera frames to learn the empty arena")
+		self.tracker.learn_median(shots)
+		self.tracker.note_toy(r.exp.prey_arena_xy(), self.toy_r)
+		self._loop_rate(frames)
+		self.event("session", "placed", no_lift=True, spots=len(shots))
 		self.run_for(0.3, lambda tk: None)
 
 	def _tune_policy(self) -> None:
