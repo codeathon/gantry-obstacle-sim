@@ -194,6 +194,13 @@ class Session:
 		"""Commanded to roll, seen still: a real wall first (see sphero.wall_learn), a
 		tracker locked on the wrong blob if it happens again at the same spot."""
 		at = [round(v, 1) for v in tk.me]
+		if self.tracker.in_park(*tk.me):
+			# Why: a still blob on the toy's start spot is that spot's ghost, not a wall.
+			self.event("session", "park_ghost_cleared", at=at)
+			self.tracker.clear_park()
+			self._seen_t = -1e9
+			tk.me = None
+			return
 		if self.wall_learn.stalled(tk.t, tk.me[0], tk.me[1], self.emu.course):
 			walls = self.wall_learn.box
 			self.walls = self.emu.walls = self.lost.walls = walls

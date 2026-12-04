@@ -89,6 +89,26 @@ class BallTracker:
 			return None
 		return self.px_to_mm(hit[0] * self.step, hit[1] * self.step)
 
+	def in_park(self, x_mm: float, y_mm: float) -> bool:
+		"""Is (x, y) on the toy's start spot, while that spot has not yet been learned?"""
+		if self.park is None:
+			return False
+		px, py = self.mm_to_px(x_mm, y_mm)
+		return math.hypot(px / self.step - self.park[0], py / self.step - self.park[1]) < self.park[2] + 2 * self.r_px
+
+	def clear_park(self) -> None:
+		"""Learn the toy's start spot now. Why: a lock on that spot's ghost kept _unpark
+		waiting for 'the ball' to leave it (3 Dec 2026, third run)."""
+		if self.park is None or self._last_img is None:
+			return
+		import numpy as np
+
+		px, py, pr = self.park
+		disc = np.zeros(self.bg.shape, bool)
+		_clear_disc(disc, px, py, pr + 2 * self.r_px, value=True)
+		self.bg[disc] = self._last_img[disc]
+		self.park, self.prior = None, None
+
 	def _unpark(self, img, tx: float, ty: float) -> None:
 		"""Once the toy has left its parking spot, learn that spot at once. Why: the toy was
 		in the empty-arena picture, so its bare spot reads as a toy-sized blob; on 3 Dec 2026

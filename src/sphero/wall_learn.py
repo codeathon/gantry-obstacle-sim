@@ -14,6 +14,9 @@ import math
 from sphero.walls import Box
 
 MIN_SIDE_MM = 250.0  # never shrink the box below this; past it, blame the tracker
+# Why: a stall in mid-floor is a tracker fault, not a wall (3 Dec 2026 run 3 learned a
+# 'wall' at x = 590 on a 1040 mm box and lost half the arena).
+NEAR_EDGE_MM = 150.0
 
 
 class WallLearner:
@@ -52,6 +55,10 @@ def _pull_edge(box: Box, x: float, y: float, course_deg: float) -> Box | None:
 	a = math.radians(course_deg)
 	ux, uy = math.cos(a), math.sin(a)
 	x0, y0, x1, y1 = box
+	near = (ux > 0.38 and x1 - x < NEAR_EDGE_MM) or (ux < -0.38 and x - x0 < NEAR_EDGE_MM) \
+		or (uy > 0.38 and y1 - y < NEAR_EDGE_MM) or (uy < -0.38 and y - y0 < NEAR_EDGE_MM)
+	if not near:
+		return None
 	if ux > 0.38:
 		x1 = min(x1, x)
 	elif ux < -0.38:
