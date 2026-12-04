@@ -25,6 +25,7 @@ class HardwareSettings:
 	y_min: float = 0.0
 	y_max: float = 1242.0
 	poll_min_s: float = 0.02
+	io_thread: bool = True  # hardware: serial I/O on a background thread (zaber.io_worker)
 
 
 def load_zml():
@@ -75,4 +76,5 @@ def settings_from_sim(cfg: object) -> HardwareSettings:
 		y_min=0.0,
 		y_max=float(cam.height_mm),
 		poll_min_s=float(getattr(zb, "poll_min_ms", 20.0)) * 1e-3,
+		io_thread=bool(getattr(zb, "io_thread", True)),
 	)

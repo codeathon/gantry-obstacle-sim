@@ -7,6 +7,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 
+from zaber.io_worker import GantryIo
 from zaber.motion import HardwareSettings, load_zml, serial_candidates
 from zaber.workspace import clip_xy
 
@@ -53,6 +54,7 @@ class ZaberGantry:
 		self._log: deque[ApiCall] = deque(maxlen=12)
 		# Why: only factory hardware path scans USB; stubs must not open /dev/ttyUSB.
 		self._use_serial = use_serial
+		self._io: GantryIo | None = None
 
 	def connect(self) -> None:
 		# Why: open USB CDC to X-MCC here, not in experiment.
@@ -70,6 +72,9 @@ class ZaberGantry:
 	def close(self) -> None:
 		# Why: release the serial port so another process can claim the gantry.
 		self._note("close", "")
+		if self._io is not None:
+			self._io.shutdown()
+			self._io = None
 		if self._conn is not None:
 			_stop(self._x_axis)
 			_stop(self._y_axis)
@@ -86,6 +91,7 @@ class ZaberGantry:
 			self._vx = self._vy = 0.0
 			return
 		self._home_hardware()
+		self._sync_io()
 
 	def get_xy(self) -> tuple[float, float]:
 		# Why: prey XY must come from encoder, not from the camera track.
@@ -96,6 +102,13 @@ class ZaberGantry:
 		# Why: HUD and stale-stop use encoder speed, not commanded speed.
 		self._refresh()
 		return self._vx, self._vy
+
+	@property
+	def position_age_s(self) -> float:
+		"""How old the encoder position is (0 for the stub and the synchronous path)."""
+		if self._io is None:
+			return 0.0
+		return max(0.0, time.monotonic() - self._io.state[4])
 
 	def peek_xy(self) -> tuple[float, float]:
 		# Why: HUD must not trigger another X-MCC poll after chase_feed.
@@ -129,6 +142,8 @@ class ZaberGantry:
 				self._vx = self._vy = 0.0
 			return
 		self._move_abs_hw(x_mm, y_mm, speed_mm_s, accel_mm_s2, wait_until_idle)
+		if wait_until_idle:
+			self._sync_io()
 
 	def move_velocity(self, vx_mm_s: float, vy_mm_s: float) -> None:
 		# Why: live hunt is continuous velocity, not discrete flee points.
@@ -141,7 +156,11 @@ class ZaberGantry:
 		if self._x_axis is None:
 			self._vx, self._vy = vx_mm_s, vy_mm_s
 			return
-		self._move_vel_hw(vx_mm_s, vy_mm_s, *split_accel(dvx, dvy, self.settings.max_accel_mm_s2))
+		acc = split_accel(dvx, dvy, self.settings.max_accel_mm_s2)
+		if self._io is not None:
+			self._io.submit((vx_mm_s, vy_mm_s, *acc))
+			return
+		self._move_vel_hw(vx_mm_s, vy_mm_s, *acc)
 
 	def stop(self) -> None:
 		# Why: trial end and stale frames must decelerate both axes.
@@ -150,6 +169,8 @@ class ZaberGantry:
 		if self._x_axis is None:
 			self._vx = self._vy = 0.0
 			return
+		if self._io is not None:
+			self._io.clear()  # Why: an unsent velocity must not follow the stop
 		_stop(self._x_axis)
 		_stop(self._y_axis)
 
@@ -223,6 +244,7 @@ class ZaberGantry:
 		self.connected = True
 		self._apply_device_limits()
 		self._refresh(force=True)
+		self._start_io()
 
 	def _home_hardware(self) -> None:
 		if not _is_homed(self._x_axis):
@@ -271,6 +293,25 @@ class ZaberGantry:
 			self._vx = self._vy = 0.0
 		self._refresh(force=True)
 
+	def _sync_io(self) -> None:
+		"""Read the encoders now and hand the worker that state. Why: after homing or a
+		waited move the caller expects get_xy to be current, not one poll behind."""
+		if self._io is None:
+			return
+		x, y = _position(self._x_axis, self._units), _position(self._y_axis, self._units)
+		self._io.state = (x, y, 0.0, 0.0, time.monotonic())
+		self._x, self._y, self._vx, self._vy = x, y, 0.0, 0.0
+
+	def _start_io(self) -> None:
+		if not self.settings.io_thread or self._io is not None or self._conn is None:
+			return
+		xa, ya, u = self._x_axis, self._y_axis, self._units
+		io = GantryIo(lambda: _position(xa, u), lambda: _position(ya, u), self._move_vel_hw,
+			lambda exc: self._note("io_error", str(exc)[:80]))
+		io.state = (self._x, self._y, 0.0, 0.0, time.monotonic())
+		io.start()
+		self._io = io
+
 	def _move_vel_hw(self, vx: float, vy: float, ax: float = 0.0, ay: float = 0.0) -> None:
 		# Why: lockstep signatures differ; a throw used to kill the web hunt loop.
 		try:
@@ -281,6 +322,11 @@ class ZaberGantry:
 
 	def _refresh(self, force: bool = False) -> None:
 		if self._x_axis is None:
+			return
+		if self._io is not None:
+			x, y, vx, vy, _ = self._io.state
+			self._x, self._y, self._vx, self._vy = x, y, vx, vy
+			self.last_rtt_ms = self._io.rtt_ms
 			return
 		now = time.monotonic()
 		if not force and (now - self._last_poll_s) < self.settings.poll_min_s:

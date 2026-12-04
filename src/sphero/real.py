@@ -118,11 +118,19 @@ class Spherov2Driver:
 		self._wake.set()
 		if self._thread is not None:
 			self._thread.join(timeout=2.0)
-		try:
-			self._util.roll_stop(self._toy, self._want[0], False)
-		finally:
-			self._api.__exit__(None, None, None)
-			self._api = None
+		api, self._api = self._api, None
+
+		def _bye() -> None:
+			try:
+				self._util.roll_stop(self._toy, self._want[0], False)
+			finally:
+				api.__exit__(None, None, None)
+
+		# Why a time limit: spherov2's BLE disconnect took 92 s on the rig (4 Dec 2026)
+		# after the run had ended; the ball is already stopped, so do not wait for it.
+		t = threading.Thread(target=_bye, name="sphero-close", daemon=True)
+		t.start()
+		t.join(timeout=5.0)
 
 	def roll(self, heading_deg: float, speed: int) -> None:
 		with self._lock:

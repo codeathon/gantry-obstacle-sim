@@ -1,0 +1,70 @@
+"""Talk to the X-MCC from a background thread, so the camera loop never waits on the serial port.
+
+Why (rig profile, 4 Dec 2026): each X-MCC round trip takes ~11 ms even with the FTDI
+latency timer at 1 ms, and the chase loop made ~11 of them per camera frame (position
+reads from several places, the soft-limit check, two velocity commands). That held the
+loop at ~10 fps of the camera's 169. Here one thread polls the encoders continuously and
+sends the newest velocity command between the two axis reads; the loop only ever reads
+the latest cached position and drops in a command, both without touching the port.
+
+A newer command replaces an unsent one (only the latest velocity matters). stop() is not
+queued: the gantry sends it directly (zaber_motion is safe to call from two threads).
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+
+
+class GantryIo(threading.Thread):
+	def __init__(self, read_x, read_y, send_vel, on_error) -> None:
+		super().__init__(name="zaber-io", daemon=True)
+		self._read_x, self._read_y, self._send, self._on_error = read_x, read_y, send_vel, on_error
+		self._lock = threading.Lock()
+		self._cmd: tuple | None = None
+		self._running = True
+		# Latest encoder state: x, y (mm), vx, vy (mm/s), monotonic time of the read.
+		self.state = (0.0, 0.0, 0.0, 0.0, 0.0)
+		self.rtt_ms = 0.0
+		self.polls = 0
+
+	def submit(self, cmd: tuple) -> None:
+		with self._lock:
+			self._cmd = cmd
+
+	def clear(self) -> None:
+		with self._lock:
+			self._cmd = None
+
+	def shutdown(self, timeout: float = 1.0) -> None:
+		self._running = False
+		self.join(timeout)
+
+	def run(self) -> None:
+		while self._running:
+			try:
+				self._send_pending()
+				t0 = time.perf_counter()
+				x = self._read_x()
+				self._send_pending()  # Why: a command waits at most one axis read (~11 ms)
+				y = self._read_y()
+				self.rtt_ms = (time.perf_counter() - t0) * 1e3
+				self._store(x, y, time.monotonic())
+			except Exception as exc:  # noqa: BLE001 — keep polling; the loop reads staleness
+				self._on_error(exc)
+				time.sleep(0.05)
+
+	def _send_pending(self) -> None:
+		with self._lock:
+			cmd, self._cmd = self._cmd, None
+		if cmd is not None:
+			self._send(*cmd)
+
+	def _store(self, x: float, y: float, now: float) -> None:
+		px, py, pvx, pvy, pt = self.state
+		vx = vy = 0.0
+		if pt > 0.0 and now - pt > 1e-4:
+			vx, vy = (x - px) / (now - pt), (y - py) / (now - pt)
+		self.state = (x, y, vx, vy, now)  # Why: one tuple assignment is atomic for readers
+		self.polls += 1
