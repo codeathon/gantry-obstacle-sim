@@ -188,7 +188,7 @@ class MarkerDetector(ToyDetector):
 	def __init__(self, bg: np.ndarray, level: int | None, min_area: int, scale: float) -> None:
 		super().__init__(bg, 0, min_area, scale)
 		# Why: auto level sits just above the brightest floor pixel in the toy-free background.
-		self.level = int(level) if level else int(min(250, np.percentile(self.bg, 99.99) + 12))
+		self.level = int(level) if level else int(min(250, np.percentile(self.bg, 99.99) + 25))
 
 	def find(self, img: np.ndarray) -> tuple[float, float] | None:
 		m = (self._small(img) > self.level).astype(np.uint8)
