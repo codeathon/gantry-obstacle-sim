@@ -34,6 +34,9 @@ def run_info(args, res, rig, profile_label: str) -> dict:
 		"detector": "lone_blob_is_toy" if rig.meta.get("lone_blob_is_toy", True) else "lone_blob_is_ferret",
 		"check_ok": int(res.check.ok) if res.check is not None else "",
 		"sphero_max_speed_mm_s": round(cal.max_speed_mm_s, 1) if cal else "",
+		"policy_vs": getattr(args, "policy_vs", "ferret"),
+		"safe_gap_mm": round(rig.policy.safe_gap, 1),
+		"tease_band_mm": rig.policy.cfg.tease_band_mm, "lure_beyond_mm": rig.policy.cfg.lure_beyond_mm,
 		"note": args.note,
 	}
 

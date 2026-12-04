@@ -154,9 +154,7 @@ class EngagePolicy:
 	random play state between frames."""
 
 	def __init__(self, cfg: EngageConfig) -> None:
-		self.cfg = cfg
-		self.safe_gap = safe_gap_mm(cfg)
-		self.escape_room = escape_room_mm(cfg)
+		self.retune(cfg)
 		self.rng = random.Random(cfg.seed)
 		self.mode = "lure"
 		self.approaches = 0
@@ -209,6 +207,12 @@ class EngagePolicy:
 		# as the ferret running at it, and must first cancel that drift before it can flee.
 		closing = ((fvx - pvx) * (px - fx) + (fvy - pvy) * (py - fy)) / gap if gap > 1e-3 else 0.0
 		return _Scene(f.host_time_ns * 1e-9, px, py, pvx, pvy, fx, fy, fvx, fvy, gap, gap_now, closing)
+
+	def retune(self, cfg: EngageConfig) -> None:
+		"""Swap the pursuer model and play parameters (keeps mode, counters, play state)."""
+		self.cfg = cfg
+		self.safe_gap = safe_gap_mm(cfg)
+		self.escape_room = escape_room_mm(cfg)
 
 	# ---- modes
 

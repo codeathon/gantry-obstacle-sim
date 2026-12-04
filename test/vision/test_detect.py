@@ -153,3 +153,23 @@ def test_lone_blob_is_the_animal_once_the_parked_toy_has_faded() -> None:
 	got = [det.update(_frame(32, 32, img, idx=i), prey_xy_mm=(20.0, 16.0)) for i in range(2, 9)]
 	assert got[0] is None and got[-1] is not None
 	assert d.TOY_FADE_FRAMES > 1000
+
+
+def test_toy_start_spot_ghost_is_cleared_once_toy_leaves() -> None:
+	"""The warm-up background holds the parked toy; after it drives off, its bare spot must
+	not be reported as the ferret (3 Dec 2026 Sphero run: the policy fled that ghost)."""
+	w, h = 400, 300
+	floor = bytearray([100] * (w * h))
+	parked = bytearray(floor)
+	_paint(parked, w, 90, 90, 130, 130, 220)  # toy at (110, 110) px
+	det = AnimalDetector(gsd_mm_per_px=1.0, min_area=200.0, exclude_mm=60.0, warmup_frames=5,
+		lone_blob_is_toy=False)
+	for i in range(6):
+		det.update(_frame(w, h, parked, i), prey_px=(110.0, 110.0))
+	# Toy drives to (330, 230): the start spot now reads as a toy-sized blob.
+	moved = bytearray(floor)
+	_paint(moved, w, 310, 210, 350, 250, 220)
+	hit = None
+	for i in range(6, 10):
+		hit = det.update(_frame(w, h, moved, i), prey_px=(330.0, 230.0))
+	assert hit is None, hit

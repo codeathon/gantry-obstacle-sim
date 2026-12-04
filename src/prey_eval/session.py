@@ -7,6 +7,7 @@ and whenever anything raises — the finally block always stops the ball and the
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,6 +47,10 @@ class SessionOptions:
 	tick_s: float = 0.001
 	# Live: asks the operator to lift / place the ball (input); None = dry run or unattended.
 	prompt: object | None = None
+	# "ferret": the policy plays against the age band's ferret (config); "sphero": against the
+	# measured Sphero, so the toy plays at the edge of what the ball can actually catch.
+	policy_pursuer: str = "ferret"
+	policy_overrides: dict = field(default_factory=dict)  # EngageConfig fields, e.g. tease_band_mm
 
 
 @dataclass
@@ -88,6 +93,7 @@ class Session:
 			self._connect()
 			self._warmup()
 			CalibrationPhase(self).run()
+			self._tune_policy()
 			self._chase()
 		except KeyboardInterrupt:
 			self._abort("ctrl-c")
@@ -138,6 +144,31 @@ class Session:
 		self._place(True)
 		self.event("session", "placed")
 		self.run_for(0.3, lambda tk: None)
+
+	def _tune_policy(self) -> None:
+		"""Why: the default policy keeps the safe gap a P30–51 kit needs (424 mm, a lunge of
+		1.6 m/s at 10.5 m/s²). Against a 0.64 m/s Sphero that holds the toy half a metre
+		away all run and there is next to no chase; 'sphero' sizes the gap to this ball."""
+		pol, o = self.rig.policy, self.o
+		cfg = pol.cfg
+		if o.policy_pursuer == "sphero":
+			c = self.caps
+			toy_d = (self.rig.cfg.latency.toy_diameter_mm if self.rig.cfg.latency else None) or 52.0
+			# Why the floor: inside the chase stack's ignore disc round the toy the ball is not
+			# seen at all, so the toy cannot answer it; play must happen outside that disc.
+			exclude = self.rig.meta.get("stack_exclude_mm") or self.rig.cfg.ferret_exclude_mm or 150.0
+			contact = max((c.diameter_mm + toy_d) / 2 + 30.0, exclude + 50.0)
+			cfg = dataclasses.replace(cfg, ferret_peak_mm_s=c.max_speed_mm_s, ferret_cruise_mm_s=c.max_speed_mm_s,
+				ferret_accel_mm_s2=c.max_accel_mm_s2, capture_mm=contact,
+				# Why 0.5 s: the ball has no burst; this is how far it gets in one decisive push.
+				lunge_mm=0.5 * c.max_speed_mm_s)
+		if o.policy_overrides:
+			cfg = dataclasses.replace(cfg, **o.policy_overrides)
+		if cfg is not pol.cfg:
+			pol.retune(cfg)
+		self.event("session", "policy", pursuer=o.policy_pursuer, safe_gap_mm=round(pol.safe_gap, 1),
+			escape_room_mm=round(pol.escape_room, 1), capture_mm=round(cfg.capture_mm, 1),
+			tease_band_mm=cfg.tease_band_mm, lure_beyond_mm=cfg.lure_beyond_mm)
 
 	def _loop_rate(self, frames: list[float]) -> None:
 		"""Frames the loop actually handles per second. Why: the 3 Dec 2026 run handled ~6/s

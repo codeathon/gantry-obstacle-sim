@@ -20,7 +20,7 @@ from sphero.protocol import SpheroCaps
 from sphero.script import ModeTargets, Segment
 from sphero.walls import Box, deflect, ray_to_box
 
-APPROACH_MODES = ("stalk", "approach", "zigzag")
+APPROACH_MODES = ("stalk", "approach", "zigzag", "follow")
 
 
 @dataclass

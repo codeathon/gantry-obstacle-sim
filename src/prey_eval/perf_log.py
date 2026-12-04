@@ -27,6 +27,7 @@ def performance_row(m: dict, info: dict) -> dict:
 	row["n_transitions"] = st.get("n_transitions", 0)
 	for s in STATES:
 		row[f"share_{s}"] = _get(st, "by_state", s, "share", default=0.0)
+	row.update(_engagement_cols(m.get("engagement", {})))
 	row.update(_response_cols(m.get("response", {})))
 	row.update(_accuracy_cols(m.get("accuracy", {})))
 	tr, emu = m.get("tracking", {}), m.get("emulator", {})
@@ -37,6 +38,16 @@ def performance_row(m: dict, info: dict) -> dict:
 		lunge_vs_ferret=_get(emu, "by_behaviour", "sprint:lunge", "achieved_vs_ferret"),
 		n_caps=len(emu.get("caps_runtime", [])), duration_s=m.get("duration_s"))
 	return row
+
+
+def _engagement_cols(e: dict) -> dict:
+	return {
+		"play_share": _get(e, "zones", "play"), "contact_share": _get(e, "zones", "contact"),
+		"far_share": _get(e, "zones", "far"), "bouts_per_min": _get(e, "bouts", "per_min"),
+		"longest_bout_s": _get(e, "bouts", "longest_s"), "chases": _get(e, "chases", "n"),
+		"chase_escape_rate": _get(e, "chases", "escape_rate"), "toy_moving_share": _get(e, "toy", "moving_share"),
+		"toy_flee_share": _get(e, "toy", "flee_share"), "toy_toward_share": _get(e, "toy", "toward_share"),
+	}
 
 
 def _response_cols(r: dict) -> dict:

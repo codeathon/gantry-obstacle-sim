@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import math
+
 from basler.types import CameraFrame
 from vision.associator import Blob, ObjectAssociator, VisionPriors
 
 
 TOY_FADE_FRAMES = 1150
+PARK_FRAMES = 30  # toy still this many frames → its spot is learned into the background
 
 
 class AnimalDetector:
@@ -35,6 +38,8 @@ class AnimalDetector:
 		self._toy_fade_frames = TOY_FADE_FRAMES
 		self._toy_last_px: tuple[float, float] | None = None
 		self._toy_still = 0
+		# Why: where the toy sat still (in the background), until it has left that spot.
+		self._park_px: tuple[float, float] | None = None
 		self._n = 0
 		self._bg: object | None = None
 		# Why: pylon-track associator needs the last ferret px as a prior.
@@ -60,7 +65,10 @@ class AnimalDetector:
 			return None
 		if prey_px is None and prey_xy_mm is not None:
 			prey_px = (prey_xy_mm[0] / self._gsd, prey_xy_mm[1] / self._gsd)
+		if self._n == self._warmup + 1 and prey_px is not None:
+			self._park_px = prey_px  # Why: the warm-up background holds the toy here
 		self._note_toy(prey_px)
+		self._clear_park(img, prey_px)
 		hit = self._centroid(frame, img, prey_px)
 		# Why: pylon-track MOG2 keeps learning after warmup (lr 0.002).
 		self._learn(frame, img, 0.002)
@@ -71,11 +79,44 @@ class AnimalDetector:
 		last = self._toy_last_px
 		# Why a first sighting counts as moved: the toy may have just come into view (a blob);
 		# a toy parked since start is accepted as faded once the fade time has passed.
-		if last is None or prey_px is None or abs(prey_px[0] - last[0]) + abs(prey_px[1] - last[1]) > 2.0:
+		moved = last is None or prey_px is None or abs(prey_px[0] - last[0]) + abs(prey_px[1] - last[1]) > 2.0
+		# Why: the warm-up background holds the toy where it started; any long stop also
+		# gets learned in. Either leaves a toy-sized ghost once the toy goes.
+		if last is not None and moved and self._toy_still >= PARK_FRAMES:
+			self._park_px = last
+		if moved:
 			self._toy_still = 0
 		else:
 			self._toy_still += 1
 		self._toy_last_px = prey_px
+
+	def _clear_park(self, img, prey_px) -> None:
+		"""Once the toy is clear of its old spot, learn that spot into the background now.
+
+		Why: with lr 0.002/frame the ghost lasts ~1150 frames: 7 s at 169 fps, but 80 s at
+		the 14 fps the rig loop ran at, and the chase policy spent a whole Sphero run
+		(3 Dec 2026) fleeing a ferret that was this ghost. Pixels near the current ferret
+		track are kept unless that track is on the ghost itself.
+		"""
+		park = self._park_px
+		if park is None or prey_px is None or img is None or getattr(self._bg, "shape", None) != img.shape:
+			return
+		r = self._exclude_px
+		if math.hypot(prey_px[0] - park[0], prey_px[1] - park[1]) < 2.0 * r:
+			return
+		import numpy as np
+
+		h, w = img.shape
+		yy, xx = np.ogrid[:h, :w]
+		disc = (xx - park[0]) ** 2 + (yy - park[1]) ** 2 <= r * r
+		pr = self._prior_px
+		if pr is not None and math.hypot(pr[0] - park[0], pr[1] - park[1]) > 0.5 * r:
+			keep = 80.0 / max(self._gsd, 1e-6)
+			disc &= (xx - pr[0]) ** 2 + (yy - pr[1]) ** 2 > keep * keep
+		self._bg[disc] = img[disc]
+		self._park_px = None
+		if pr is not None and math.hypot(pr[0] - park[0], pr[1] - park[1]) <= 0.5 * r:
+			self._prior_px = None
 
 	def _toy_may_show(self) -> bool:
 		return self._toy_still < self._toy_fade_frames

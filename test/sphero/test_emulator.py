@@ -31,7 +31,7 @@ def _world(script: str, seconds: float, dt: float = 0.01):
 
 def test_default_script_visits_every_mode_and_lunges() -> None:
 	emu, seen, _ = _world(DEFAULT_SCRIPT, 200.0)
-	assert set(MODES) <= set(seen), seen
+	assert set(MODES) - {"follow"} <= set(seen), seen  # follow is its own variant (--follow)
 	kinds = {k for _, k, _ in emu.events}
 	assert {"lunge_start", "approach_start", "bout_start", "rest_start"} <= kinds
 	assert "lunge" in seen["sprint"]
@@ -57,3 +57,10 @@ def test_lost_ball_is_never_driven() -> None:
 	emu.update(0.0, (100.0, 100.0), (500.0, 500.0))
 	it = emu.update(0.1, None, (500.0, 500.0))
 	assert it.phase == "lost" and it.speed_mm_s == 0.0
+
+
+def test_follow_heads_for_the_toy() -> None:
+	from sphero.script import FOLLOW_SCRIPT
+
+	emu, seen, (x, y) = _world(FOLLOW_SCRIPT.format(s=10), 12.0)
+	assert "follow" in seen

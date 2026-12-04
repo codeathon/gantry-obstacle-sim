@@ -12,7 +12,10 @@ from dataclasses import dataclass
 
 from characterize.profile import FerretProfile
 
-MODES = ("still", "stalk", "approach", "sprint", "orbit", "zigzag", "retreat", "rest", "bouts")
+MODES = ("still", "stalk", "approach", "sprint", "orbit", "zigzag", "retreat", "rest", "bouts", "follow")
+# Why a separate variant: just chase the toy at one steady speed, no ferret tactics, so the
+# toy's response is measured against the simplest possible pursuer.
+FOLLOW_SCRIPT = "still:3,follow:{s}"
 DEFAULT_SCRIPT = "still:3,stalk:5,approach:5,sprint:10,orbit:6,zigzag:6,retreat:3,rest:auto,bouts:20"
 
 
@@ -37,6 +40,7 @@ class ModeTargets:
 	capture_mm: float
 	bout_s: float
 	rest_s: float
+	follow_mm_s: float = 0.0  # follow mode; 0 = cruise
 
 	def speed(self, mode: str, phase: str = "") -> float:
 		if mode in ("still", "rest") or phase in ("rest", "cool", "lost"):
@@ -45,6 +49,8 @@ class ModeTargets:
 			return self.peak_mm_s
 		if mode == "stalk":
 			return self.stalk_mm_s
+		if mode == "follow":
+			return self.follow_mm_s or self.cruise_mm_s
 		return self.chase_mm_s if mode == "bouts" else self.cruise_mm_s
 
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 from collections import Counter, defaultdict
 
+from prey_eval.engagement import engagement_metrics
 from prey_eval.fidelity import fidelity_metrics
 from prey_eval.response import response_metrics
 from prey_eval.series import at_or_before, ferret_frames, frames, pct, running
@@ -159,6 +160,7 @@ def compute_metrics(rows: list[dict], events: list[tuple], meta: dict) -> dict:
 	return {
 		"duration_s": round(run[-1]["t_s"] - run[0]["t_s"], 3) if run else 0.0,
 		"states": state_metrics(rows),
+		"engagement": engagement_metrics(rows, meta),
 		"response": response_metrics(rows, events),
 		"accuracy": {
 			"gap": gap_metrics(rows, meta),
