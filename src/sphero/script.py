@@ -40,7 +40,8 @@ class ModeTargets:
 	capture_mm: float
 	bout_s: float
 	rest_s: float
-	follow_mm_s: float = 0.0  # follow mode; 0 = cruise
+	follow_mm_s: float = 0.0  # follow mode top speed; 0 = cruise
+	follow_gap_mm: float = 300.0  # follow mode: the distance it trails the toy at
 
 	def speed(self, mode: str, phase: str = "") -> float:
 		if mode in ("still", "rest") or phase in ("rest", "cool", "lost"):

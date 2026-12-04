@@ -50,6 +50,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
 	p.add_argument("--script", default=DEFAULT_SCRIPT, help="mode:seconds,... modes: " + ", ".join(MODES))
 	p.add_argument("--follow", type=float, default=None, metavar="SECONDS",
 		help="variant: the ball just follows the toy for SECONDS (after 3 s still), no ferret tactics")
+	p.add_argument("--follow-gap-mm", type=float, default=300.0, help="follow: distance to trail the toy at")
 	p.add_argument("--follow-speed", type=float, default=None,
 		help="follow speed mm/s (default the profile's cruise speed; capped at the ball's top speed)")
 	p.add_argument("--policy-vs", choices=("ferret", "sphero"), default="ferret",
@@ -106,8 +107,7 @@ def main(argv: list[str] | None = None) -> dict:
 		a.policy_vs = "sphero"
 		a.tease_band_mm = a.tease_band_mm or 250.0
 		a.lure_beyond_mm = a.lure_beyond_mm if a.lure_beyond_mm is not None else 100.0
-	if a.follow_speed:
-		targets = dataclasses.replace(targets, follow_mm_s=a.follow_speed)
+	targets = dataclasses.replace(targets, follow_mm_s=a.follow_speed or 0.0, follow_gap_mm=a.follow_gap_mm)
 	script = FOLLOW_SCRIPT.format(s=a.follow) if a.follow else a.script
 	a.script = script  # Why: the run record and performance row name what actually ran
 	results = Path(a.results) if a.results else ROOT / ("results/dry-run" if a.dry_run else "results")

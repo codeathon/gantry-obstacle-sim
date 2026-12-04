@@ -21,6 +21,7 @@ from sphero.script import ModeTargets, Segment
 from sphero.walls import Box, deflect, ray_to_box
 
 APPROACH_MODES = ("stalk", "approach", "zigzag", "follow")
+CREEP_MM_S = 120.0  # follow: slowest it moves, so the chase stack keeps seeing it
 
 
 @dataclass
@@ -65,6 +66,8 @@ class FerretEmulator:
 		self._until = 0.0  # end of lunge / cooldown / bout / rest
 		self._close_since = 0.0
 		self._bout, self._bout_until = "", 0.0  # engaged-bout / rest state in "bouts"
+		self._toy_prev: tuple[float, float, float] | None = None  # (t, x, y) for follow
+		self._toy_v = (0.0, 0.0)
 
 	@property
 	def done(self) -> bool:
@@ -142,9 +145,40 @@ class FerretEmulator:
 			return bearing + 40.0 * math.sin(2 * math.pi * 1.0 * t), tg.cruise_mm_s, tg.accel_mm_s2
 		if m == "orbit":
 			return self._orbit(me, toy, bearing), tg.cruise_mm_s, tg.accel_mm_s2
+		if m == "follow":
+			course, speed = self._follow(t, me, toy, bearing)
+			return course, speed, tg.accel_mm_s2
 		if m == "retreat":
 			return bearing + 180.0, tg.cruise_mm_s, tg.accel_mm_s2
 		return bearing, tg.speed(m), tg.accel_mm_s2
+
+	def _follow(self, t: float, me, toy, bearing: float) -> tuple[float, float]:
+		"""Trail the toy at follow_gap_mm: match its speed away from the ball, plus a
+		correction for the gap error. Why: running straight at the toy at cruise speed
+		(the first version) out-ran a 300 mm/s teasing toy and ended in a catch each time."""
+		tg = self.tg
+		prev = self._toy_prev
+		if prev is not None and t - prev[0] >= 0.05:
+			dt = t - prev[0]
+			raw = ((toy[0] - prev[1]) / dt, (toy[1] - prev[2]) / dt)
+			# Why smooth: encoder steps and frame jitter make a raw difference noisy.
+			self._toy_v = (0.7 * self._toy_v[0] + 0.3 * raw[0], 0.7 * self._toy_v[1] + 0.3 * raw[1])
+			self._toy_prev = (t, toy[0], toy[1])
+		elif prev is None:
+			self._toy_prev = (t, toy[0], toy[1])
+		b = math.radians(bearing)
+		away = self._toy_v[0] * math.cos(b) + self._toy_v[1] * math.sin(b)
+		gap = math.hypot(toy[0] - me[0], toy[1] - me[1])
+		top = tg.follow_mm_s or tg.cruise_mm_s
+		want = min(top, away + 2.0 * (gap - tg.follow_gap_mm))
+		# Why never stop: a ball that stops at the trailing gap fades into the chase stack's
+		# background, the toy stops seeing it and holds still, and both wait for ever (dry
+		# run: 96% 'tracks_invalid'); creeping in instead ended in contact, where the stack
+		# cannot see it either. So when the toy will not lead, circle it at the gap.
+		if want < CREEP_MM_S:
+			lean = max(-45.0, min(45.0, 90.0 * (gap - tg.follow_gap_mm) / tg.follow_gap_mm))
+			return bearing - 90.0 + lean, CREEP_MM_S
+		return bearing, want
 
 	def _orbit(self, me, toy, bearing: float) -> float:
 		gap = math.hypot(toy[0] - me[0], toy[1] - me[1])

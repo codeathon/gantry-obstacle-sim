@@ -43,6 +43,7 @@ class EngageConfig:
 	yield_speed_mm_s: float = 150.0
 	win_every: tuple[int, int] = (5, 8)  # a planned win after this many approaches
 	caught_hold_s: float = 1.5
+	yield_max_s: float = 4.0  # a planned win the pursuer does not take ends after this
 	approach_speed_mm_s: float = 200.0  # closing faster than this counts as an approach
 	horizon_s: float = 0.4
 	evade_horizon_s: float = 0.8  # long enough to see a corner coming
@@ -212,7 +213,11 @@ class EngagePolicy:
 		"""Swap the pursuer model and play parameters (keeps mode, counters, play state)."""
 		self.cfg = cfg
 		self.safe_gap = safe_gap_mm(cfg)
-		self.escape_room = escape_room_mm(cfg)
+		# Why the cap: escape_room_mm is the travel the toy uses while the pursuer finishes
+		# one lunge. Against a slow-accelerating pursuer (a Sphero, 0.49 m/s²) that is 1.3 m,
+		# more than the whole travel, so the toy sat in 'recover' standing still 85% of a
+		# run (3 Dec 2026). It never needs more room behind it than the lunge is long.
+		self.escape_room = min(escape_room_mm(cfg), cfg.lunge_mm)
 
 	# ---- modes
 
@@ -224,7 +229,14 @@ class EngagePolicy:
 		self._note_approach(s)
 		play_zone = self.safe_gap + c.tease_band_mm
 		if self.approaches >= self.next_win and s.gap < play_zone + c.lure_beyond_mm:
-			return "yield"
+			# Why a time limit: a pursuer that trails instead of striking (the Sphero's
+			# follow variant) never takes the win, and the toy yielded for 89% of a run.
+			if self.mode != "yield":
+				self._yield_since = s.t
+			if s.t - getattr(self, "_yield_since", s.t) < c.yield_max_s:
+				return "yield"
+			self.approaches = 0
+			self.next_win = self.rng.randint(*c.win_every)
 		# Why: leave before the ferret is inside the safe gap — a charge closes
 		# closing × (loop delay + one control period) before the toy even starts.
 		if s.gap - max(s.closing, 0.0) * (c.loop_delay_s + 0.1) - self._stop_mm(s) < self.safe_gap:
