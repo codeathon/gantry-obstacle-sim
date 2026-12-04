@@ -32,6 +32,9 @@ from chase.decision import ChaseDecision
 from vision.tracking_frame import TrackingFrame, TrialPhase
 
 
+APPROACH_CLOSE_MM = 100.0  # an approach counts once the ferret has closed this much
+
+
 @dataclass(frozen=True)
 class EngageConfig:
 	capture_mm: float  # ferret–toy centroid distance at contact (profile)
@@ -316,14 +319,21 @@ class EngagePolicy:
 		self._hold_until = s.t + c.caught_hold_s
 
 	def _note_approach(self, s: _Scene) -> None:
-		# Why: one approach = the ferret closing in on the play zone; counted once each.
+		# Why: one approach = the ferret closing in on the play zone; counted once each, and
+		# only once it has actually closed APPROACH_CLOSE_MM. Counting on closing speed alone
+		# let tracking noise count 115 approaches in a minute on the rig (4 Dec 2026), so the
+		# 'let it win' mode came round constantly and filled 84% of the run.
 		c = self.cfg
 		near = s.gap < self.safe_gap + c.tease_band_mm + c.lure_beyond_mm
-		if near and s.closing > c.approach_speed_mm_s and not self._approaching:
+		if not near or s.closing < 0.0:
+			self._approaching, self._approach_gap = False, None
+			return
+		if s.closing > c.approach_speed_mm_s and getattr(self, "_approach_gap", None) is None:
+			self._approach_gap = s.gap
+		start = getattr(self, "_approach_gap", None)
+		if start is not None and not self._approaching and start - s.gap >= APPROACH_CLOSE_MM:
 			self._approaching = True
 			self.approaches += 1
-		elif s.closing < 0.0 or not near:
-			self._approaching = False
 
 	# ---- commands
 

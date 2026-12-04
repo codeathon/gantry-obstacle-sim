@@ -58,9 +58,11 @@ def test_planned_win_after_enough_approaches():
 	pol = EngagePolicy(CFG)
 	pol.next_win = 2
 	t = 0.0
-	for _ in range(2):  # two separate approaches into the play zone
+	for _ in range(2):  # two separate approaches into the play zone, each closing 150 mm
 		t += 0.5
 		pol(_frame(t, (200.0, 440.0), (400.0, 0.0), (900.0, 440.0)), None, 0, 0, TRAVEL)
+		t += 0.4
+		pol(_frame(t, (350.0, 440.0), (400.0, 0.0), (900.0, 440.0)), None, 0, 0, TRAVEL)
 		t += 0.5
 		pol(_frame(t, (200.0, 440.0), (-400.0, 0.0), (900.0, 440.0)), None, 0, 0, TRAVEL)
 	assert pol.approaches == 2
