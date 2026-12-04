@@ -66,7 +66,8 @@ def test_planned_win_after_enough_approaches():
 	assert pol.approaches == 2
 	d = pol(_frame(t + 0.5, (300.0, 440.0), (400.0, 0.0), (700.0, 440.0)), None, 0, 0, TRAVEL)
 	assert d.reason == "yield"
-	assert math.hypot(d.target_vx_mm_s, d.target_vy_mm_s) == pytest.approx(CFG.yield_speed_mm_s)
+	# Ferret within 2 × clearance: the toy has stopped to let it win.
+	assert math.hypot(d.target_vx_mm_s, d.target_vy_mm_s) == pytest.approx(0.0)
 
 
 def test_young_kit_rarely_catches_unplanned_but_keeps_lunging():

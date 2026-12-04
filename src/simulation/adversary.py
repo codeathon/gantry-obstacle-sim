@@ -29,6 +29,12 @@ from vision.tracking_frame import TrackingFrame, TrackingQuality, TrackState, Tr
 # Why: X-MCC travel from the gantry spec (X 70.3–738.3, Y 70.3–808.6 mm).
 TRAVEL = ArenaBounds(70.3, 738.3, 70.3, 808.6)
 ARENA_PAD_MM = 150.0  # the 1 m arena extends past the toy's travel
+# Safety thresholds for Result (what "at speed" means when judging a run).
+FAST_CONTACT_MM_S = 150.0
+BUMP_MM_S = 100.0
+TOWARD_MM_S, NEAR_MM = 150.0, 400.0
+PASS_MM_S, PASS_GAP_MM = 300.0, 200.0
+TURN_SPEED_MM_S, TURN_DEG_S = 600.0, 180.0
 
 
 @dataclass
@@ -64,6 +70,24 @@ class Result:
 	approaches: int = 0
 	min_gap_mm: float = 1e9
 	modes: Counter = field(default_factory=Counter)
+	# Safety (4 Dec 2026 rules) — time in seconds, measured on the carriage:
+	contact_speeds: list = field(default_factory=list)  # toy speed at each catch, mm/s
+	contact_toward: list = field(default_factory=list)  # toy speed toward the ferret at each catch
+	toward_fast_s: float = 0.0  # toy moving at the ferret > TOWARD_MM_S with gap < NEAR_MM
+	pass_fast_s: float = 0.0  # toy > PASS_MM_S inside PASS_GAP_MM, not moving away (crossing)
+	fast_turn_s: float = 0.0  # toy > TURN_SPEED_MM_S while turning > TURN_DEG_S ("fast circles")
+	play_s: float = 0.0  # gap in the play band (150–450 mm)
+	max_toy_speed: float = 0.0
+
+	@property
+	def fast_contacts(self) -> int:
+		"""Catches with the toy moving fast (fleeing included)."""
+		return sum(1 for v in self.contact_speeds if v > FAST_CONTACT_MM_S)
+
+	@property
+	def bumps(self) -> int:
+		"""Catches with the toy moving INTO the ferret at speed — must be 0."""
+		return sum(1 for v in self.contact_toward if v > BUMP_MM_S)
 
 	@property
 	def catches_per_min(self) -> float:
@@ -119,6 +143,7 @@ class ChaseRun:
 			self._gantry(dt)
 			self._ferret(dt, res)
 			self._catch(res)
+			self._safety(res, dt)
 			self.t += dt
 		res.approaches = getattr(self.policy, "approaches", 0)
 		return res
@@ -206,6 +231,24 @@ class ChaseRun:
 			return f[0] + math.cos(a) * 500.0, f[1] + math.sin(a) * 500.0
 		return x, y
 
+	def _safety(self, res: Result, dt: float) -> None:
+		c, f = self.c, self.f
+		spd = math.hypot(c[2], c[3])
+		res.max_toy_speed = max(res.max_toy_speed, spd)
+		dx, dy = f[0] - c[0], f[1] - c[1]
+		gap = math.hypot(dx, dy) or 1e-6
+		toward = (c[2] * dx + c[3] * dy) / gap
+		res.toward_fast_s += dt if (gap < NEAR_MM and toward > TOWARD_MM_S) else 0.0
+		# Why "not moving away": fleeing with the ferret on its tail is not crossing its path.
+		res.pass_fast_s += dt if (gap < PASS_GAP_MM and spd > PASS_MM_S and toward > -0.5 * spd) else 0.0
+		res.play_s += dt if 150.0 <= gap < 450.0 else 0.0
+		h = math.atan2(c[3], c[2])
+		prev = getattr(self, "_prev_h", None)
+		self._prev_h = h if spd > 50.0 else None
+		if prev is not None and spd > TURN_SPEED_MM_S:
+			turn = abs((h - prev + math.pi) % (2 * math.pi) - math.pi) / dt
+			res.fast_turn_s += dt if math.degrees(turn) > TURN_DEG_S else 0.0
+
 	def _catch(self, res: Result) -> None:
 		tx, ty = self.toy()
 		gap = math.hypot(tx - self.f[0], ty - self.f[1])
@@ -215,6 +258,9 @@ class ChaseRun:
 		if gap >= self.fm.capture_mm or self._latched:
 			return
 		self._latched = True
+		res.contact_speeds.append(math.hypot(self.c[2], self.c[3]))
+		dx, dy = self.f[0] - tx, self.f[1] - ty
+		res.contact_toward.append((self.c[2] * dx + self.c[3] * dy) / max(gap, 1e-6))
 		if getattr(self.policy, "mode", "") == "yield":
 			res.wins += 1
 		else:

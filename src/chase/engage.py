@@ -10,8 +10,15 @@ Modes (ChaseDecision.reason):
 	tease    ferret just outside the safe gap → jinks, pauses and darts at random
 	evade    a lunge could reach the toy within the loop delay → leave at full acceleration
 	recover  no threat but backed into a wall/corner → slide back to open travel
-	yield    planned win (every 5–8 approaches) → move away slowly, let it catch the toy
+	yield    planned win (every 5–8 approaches) → slow down and stop, let it catch the toy
 	caught   toy was caught → hold still briefly, then carry on
+
+Hard rules, applied to every command after the mode has picked it (_safe), whatever the
+mode: the toy never moves toward the ferret faster than approach_gain × (gap − clearance)
+(so it stops short of the clearance); its own motion never carries it past or across the
+ferret's path inside the clearance faster than slow_mm_s; it never drives into a travel
+limit. Why: a toy darting at or across a ferret at speed can hit it (rig owner, 4 Dec
+2026: "an absolute no"); a catch only ever happens on a slowed or stopped toy.
 """
 
 from __future__ import annotations
@@ -40,7 +47,24 @@ class EngageConfig:
 	lure_beyond_mm: float = 250.0  # past the band by this much → come closer
 	tease_speed_mm_s: float = 300.0
 	lure_speed_mm_s: float = 450.0
-	yield_speed_mm_s: float = 150.0
+	yield_speed_mm_s: float = 80.0
+	# Hard safety rules (see module docstring). clearance_mm None → capture_mm + 50.
+	clearance_mm: float | None = None
+	approach_gain_per_s: float = 1.5  # toward-ferret speed allowed per mm of gap beyond clearance
+	slow_mm_s: float = 80.0  # fastest the toy may pass the ferret inside the clearance
+	cross_horizon_s: float = 0.6  # look-ahead for passing / crossing the ferret's path
+	edge_mm: float = 30.0  # no motion into a travel limit within this distance
+	# Why full gantry speed: capping escapes at 900 mm/s let a P43 kit catch 15.5/min
+	# against 8.5 in the harness (tools/policy_eval.py). Fast moves happen only when the
+	# ferret is close and coming (evade); every other mode is gentle, slow and smooth.
+	evade_speed_mm_s: float = 1400.0
+	turn_rate_deg_s: float = 120.0  # above slow_mm_s the heading turns no faster than this
+	concede_mm: float = 60.0  # best escape still loses by this much → stop and let it win
+	# Why two accelerations (4 Dec 2026): the toy moves gently unless a ferret close by is
+	# coming at it — only then does it use the gantry's full acceleration to get away.
+	gentle_accel_mm_s2: float = 800.0
+	urgent_closing_mm_s: float = 300.0  # ferret closing at least this fast …
+	urgent_gap_extra_mm: float = 100.0  # … inside lunge distance + this → urgent
 	win_every: tuple[int, int] = (5, 8)  # a planned win after this many approaches
 	caught_hold_s: float = 1.5
 	yield_max_s: float = 4.0  # a planned win the pursuer does not take ends after this
@@ -51,6 +75,10 @@ class EngageConfig:
 	# steers by is. 0.1 s is the fast end of the 80–200 ms literature range.
 	ferret_reaction_s: float = 0.1
 	seed: int | None = None
+
+	@property
+	def clearance(self) -> float:
+		return self.clearance_mm if self.clearance_mm is not None else self.capture_mm + 50.0
 
 	@property
 	def safe_gap_mm(self) -> float:
@@ -144,6 +172,13 @@ def _closest(a: tuple[float, float], b: tuple[float, float]) -> float:
 	return math.hypot(a[0] + u * dx, a[1] + u * dy)
 
 
+def _approach(rx: float, ry: float, wx: float, wy: float, horizon: float) -> float:
+	"""Closest distance over [0, horizon] for relative position r moving at w."""
+	w2 = wx * wx + wy * wy
+	t = 0.0 if w2 < 1e-9 else min(max(-(rx * wx + ry * wy) / w2, 0.0), horizon)
+	return math.hypot(rx + wx * t, ry + wy * t)
+
+
 def _room(x: float, y: float, box: ArenaBounds) -> float:
 	return min(x - box.x_min, box.x_max - x, y - box.y_min, box.y_max - y)
 
@@ -169,6 +204,7 @@ class EngagePolicy:
 		self._orbit = 1
 		self._gap_jitter = 0.0
 		self._last_v = (0.0, 0.0)
+		self._best_worst = -1e9
 		self._last_mode = ""
 		self._play_switched = -1.0  # when the play sub-behaviour last changed
 
@@ -184,8 +220,10 @@ class EngagePolicy:
 		box = bounds or bounds_from_size(w, h)
 		s = self._scene(scene)
 		self.mode = self._choose_mode(s, box)
-		vx, vy = self._command(s, box)
-		self._last_v, self._last_mode = (vx, vy), self.mode
+		vx, vy = self._safe(s, self._command(s, box), box)
+		# Ramp at the mode's acceleration, then the hard rules again (they only ever slow).
+		vx, vy = self._safe(s, self._ramp(s, vx, vy), box)
+		self._last_v, self._last_mode, self._last_t = (vx, vy), self.mode, s.t
 		out.enable_motion = True
 		out.target_vx_mm_s, out.target_vy_mm_s = vx, vy
 		out.reason = self.mode
@@ -291,32 +329,42 @@ class EngagePolicy:
 		if self.mode == "yield":
 			return self._yield(s, box)
 		self._update_play(s.t)
-		cap = {"evade": c.gantry_speed_mm_s, "recover": c.tease_speed_mm_s,
+		cap = {"evade": min(c.evade_speed_mm_s, c.gantry_speed_mm_s), "recover": c.tease_speed_mm_s,
 			"tease": c.tease_speed_mm_s, "lure": c.lure_speed_mm_s}[self.mode]
 		cands = [(0.0, 0.0)] + [(math.cos(2 * math.pi * k / 16) * v, math.sin(2 * math.pi * k / 16) * v)
 			for k in range(16) for v in (cap, cap * 0.5)]
-		if self._last_v not in cands:
-			cands.append(self._last_v)
+		# Why filter before scoring: the planner then only weighs moves the hard rules allow,
+		# instead of picking an illegal one that the filter would cut to something worse.
+		self._best_worst = -1e9
+		cands = list(dict.fromkeys(self._safe(s, v, box) for v in cands))
+		last_v = self._safe(s, self._last_v, box)
+		if last_v not in cands:
+			cands.append(last_v)
 		scored = [(self._score(s, v, box), v) for v in cands]
-		best = max(sc for sc, _ in scored)
-		# Why: keep going the same way while it is still near-best — re-picking every 20 ms
-		# dithers and, at gantry acceleration, the toy never gets up to speed. Variety
-		# comes from the play sub-behaviour switching, and from a random pick among
-		# near-best moves only when the current one has fallen behind.
-		if self.mode == "evade":
-			# Why: when escaping, take the best move; keep the current one only while it
-			# is nearly as good, so the toy commits instead of dithering.
-			last = next((sc for sc, v in scored if v == self._last_v), -1e18)
-			if self._last_mode == "evade" and last >= best - 10.0:
-				return self._last_v
-			return max(scored, key=lambda p: p[0])[1]
-		near = [v for sc, v in scored if sc >= best - 25.0]
-		if self._last_v in near and self._last_mode == self.mode and s.t >= self._play_switched + 1e-9:
-			return self._last_v
-		return self.rng.choice(near)
+		best_sc, best_v = max(scored, key=lambda p: p[0])
+		# Why not right after a catch: there the ferret is on the toy and holds it; the
+		# toy must slip away, or it concedes again and again and never leaves contact.
+		incoming = s.gap_now > 1.5 * c.capture_mm and s.t > self._hold_until + 2.0
+		if self.mode == "evade" and incoming and self._best_worst < -c.concede_mm:
+			# Why: no move escapes the lunge; a dash would only end in contact at speed.
+			# Slow to a stop instead, the same as a planned win (4 Dec 2026 rules).
+			self.mode = "concede"
+			return 0.0, 0.0
+		# Why keep the current move while near-best: re-picking every frame dithers and, at
+		# gantry acceleration, the toy never gets anywhere. Why no random pick (removed 4 Dec
+		# 2026): toy motion should be simple and legible; variety comes from the play
+		# sub-behaviour switching every few seconds.
+		keep = 10.0 if self.mode == "evade" else 25.0
+		last_sc = next((sc for sc, v in scored if v == last_v), -1e18)
+		if self._last_mode == self.mode and last_sc >= best_sc - keep and s.t > self._play_switched + 1e-9:
+			return last_v
+		return best_v
 
 	def _yield(self, s: _Scene, box: ArenaBounds) -> tuple[float, float]:
-		# Why: a planned win should look like a near miss — keep moving, just too slowly.
+		# Why: a planned win is the toy slowing down and letting the ferret have it —
+		# drift away slowly, and stop altogether once the ferret is near.
+		if s.gap < 2.0 * self.cfg.clearance:
+			return 0.0, 0.0
 		ux, uy = s.px - s.fx, s.py - s.fy
 		n = math.hypot(ux, uy) or 1.0
 		ux, uy = ux / n, uy / n
@@ -327,14 +375,89 @@ class EngagePolicy:
 			ux, uy = tx, ty
 		return ux * self.cfg.yield_speed_mm_s, uy * self.cfg.yield_speed_mm_s
 
+	def _safe(self, s: _Scene, v: tuple[float, float], box: ArenaBounds) -> tuple[float, float]:
+		"""The hard rules (module docstring). Only ever slows or removes motion."""
+		c = self.cfg
+		vx, vy = self._turn_limit(s, *v)
+		# Travel limits: no motion into a rail.
+		if (s.px <= box.x_min + c.edge_mm and vx < 0) or (s.px >= box.x_max - c.edge_mm and vx > 0):
+			vx = 0.0
+		if (s.py <= box.y_min + c.edge_mm and vy < 0) or (s.py >= box.y_max - c.edge_mm and vy > 0):
+			vy = 0.0
+		dx, dy = s.fx - s.px, s.fy - s.py
+		g = math.hypot(dx, dy)
+		if g < 1e-6:
+			return 0.0, 0.0
+		ux, uy = dx / g, dy / g
+		# Never toward the ferret faster than lets the toy stop short of the clearance.
+		allow = min(max(0.0, c.approach_gain_per_s * (g - c.clearance)), c.lure_speed_mm_s)
+		toward = vx * ux + vy * uy
+		if toward > allow:
+			vx, vy = vx - (toward - allow) * ux, vy - (toward - allow) * uy
+		# Never pass or cross the ferret's path inside the clearance at speed: its own motion
+		# must not bring it closer than standing still would.
+		spd = math.hypot(vx, vy)
+		if spd > c.slow_mm_s:
+			moving = _approach(-dx, -dy, vx - s.fvx, vy - s.fvy, c.cross_horizon_s)
+			still = _approach(-dx, -dy, -s.fvx, -s.fvy, c.cross_horizon_s)
+			if moving < c.clearance and moving < still - 1.0:
+				vx, vy = vx * c.slow_mm_s / spd, vy * c.slow_mm_s / spd
+		return vx, vy
+
+	def urgent(self, s: _Scene) -> bool:
+		"""A ferret close by and coming at the toy fast: the only time to accelerate hard."""
+		c = self.cfg
+		# Why evade counts: it only triggers when the ferret is near enough that a lunge
+		# could land (safe gap, closing speed and the loop delay) — that is the close,
+		# coming-at-it case. Gentle acceleration there let a P30–35 kit catch 10/min.
+		if self.mode == "evade":
+			return True
+		return s.closing >= c.urgent_closing_mm_s and s.gap < c.lunge_mm + c.urgent_gap_extra_mm
+
+	def _accel(self, s: _Scene) -> float:
+		c = self.cfg
+		return c.gantry_accel_mm_s2 if self.urgent(s) else min(c.gentle_accel_mm_s2, c.gantry_accel_mm_s2)
+
+	def _ramp(self, s: _Scene, vx: float, vy: float) -> tuple[float, float]:
+		if self.urgent(s):
+			return vx, vy  # Why: the gantry's own acceleration limit does the ramp at full rate
+		lx, ly = self._last_v
+		dt = min(max(s.t - getattr(self, "_last_t", s.t - 0.02), 0.0), 0.2)
+		ex, ey = vx - lx, vy - ly
+		e, a = math.hypot(ex, ey), self._accel(s) * dt
+		if e <= a:
+			return vx, vy
+		return lx + ex * a / e, ly + ey * a / e
+
+	def _turn_limit(self, s: _Scene, vx: float, vy: float) -> tuple[float, float]:
+		"""Above slow_mm_s, turn the heading no faster than turn_rate_deg_s; a sharper turn
+		is made by slowing to slow_mm_s first. Why: no fast circles or whip-around moves."""
+		c = self.cfg
+		lx, ly = self._last_v
+		spd, lspd = math.hypot(vx, vy), math.hypot(lx, ly)
+		# Why not when urgent: limiting the turn while a close ferret comes at it raised
+		# P30–35 catches from 2 to 6.5/min in the harness; a sharp dodge is the point there.
+		if spd <= c.slow_mm_s or lspd <= c.slow_mm_s or self.urgent(s):
+			return vx, vy
+		dt = min(max(s.t - getattr(self, "_last_t", s.t), 0.02), 0.2)
+		turn = math.atan2(lx * vy - ly * vx, lx * vx + ly * vy)
+		lim = math.radians(c.turn_rate_deg_s) * dt
+		if abs(turn) <= lim:
+			return vx, vy
+		h = math.atan2(ly, lx) + math.copysign(lim, turn)
+		sp = c.slow_mm_s if abs(turn) > math.pi / 2 else spd
+		return sp * math.cos(h), sp * math.sin(h)
+
 	def _update_play(self, t: float) -> None:
 		# Why: varied, prey-like play — the sub-behaviour and target gap drift at random.
 		j = self._gap_jitter
 		self._gap_jitter = max(-1.0, min(1.0, j - 0.05 * j + self.rng.gauss(0.0, 0.08)))
 		if t < self._play_until:
 			return
-		self._play = self.rng.choices(["orbit", "jink", "freeze", "dart"], [4, 2, 1, 2])[0]
-		dwell = (0.3, 0.8) if self._play == "freeze" else (0.4, 1.5)
+		# Why only orbit and freeze, with long dwells (4 Dec 2026): toy motion should be
+		# simple — circle at the play distance, or sit still — not a jinking blur.
+		self._play = self.rng.choices(["orbit", "freeze"], [3, 1])[0]
+		dwell = (1.0, 2.0) if self._play == "freeze" else (2.0, 4.0)
 		self._play_until = t + self.rng.uniform(*dwell)
 		self._play_switched = t
 		self._orbit = self.rng.choice((-1, 1))
@@ -351,7 +474,7 @@ class EngagePolicy:
 			t += dt
 			if t > c.loop_delay_s:
 				ex, ey = v[0] - vx, v[1] - vy
-				e, a = math.hypot(ex, ey), c.gantry_accel_mm_s2 * dt
+				e, a = math.hypot(ex, ey), self._accel(s) * dt
 				if e > a:
 					ex, ey = ex * a / e, ey * a / e
 				vx, vy = vx + ex, vy + ey
@@ -428,6 +551,7 @@ class EngagePolicy:
 			path = self._rollout(s, v, box, c.evade_horizon_s)
 			_, ex, ey = path[-1]
 			worst, mean = self._margin(s, path)
+			self._best_worst = max(self._best_worst, worst)
 			away = self._room_away(ex, ey, s.fx, s.fy, box)
 			# Why: surviving dominates; room for the next escape only breaks ties — a full-
 			# speed escape always meets a rail inside the horizon in this small travel.
