@@ -6,6 +6,9 @@ from basler.types import CameraFrame
 from vision.associator import Blob, ObjectAssociator, VisionPriors
 
 
+TOY_FADE_FRAMES = 1150
+
+
 class AnimalDetector:
 	"""Foreground ferret centroid, ignoring a disc around the encoder prey."""
 
@@ -23,10 +26,15 @@ class AnimalDetector:
 		self._min_area = min_area
 		self._exclude_px = exclude_mm / max(gsd_mm_per_px, 1e-6)
 		self._warmup = warmup_frames
-		# Why optional: a parked toy fades into the background, and then a lone blob is the
-		# animal, not the toy. Default keeps the live behaviour; the Sphero chase test can
-		# switch it off to measure the difference (tools/sphero_chase_test.py).
+		# Why optional: the Sphero chase test can switch the rule off to measure the difference.
 		self._lone_is_toy = lone_blob_is_toy
+		# Why: the lone-blob rule only holds while the toy can be a blob at all. A toy parked
+		# longer than the background takes to absorb it (lr 0.002/frame: a 200-grey step
+		# falls below the 20-grey threshold in ln(10)/0.002 ≈ 1150 frames) is invisible, and
+		# so is the ghost of where it parked before — a lone blob is then the animal.
+		self._toy_fade_frames = TOY_FADE_FRAMES
+		self._toy_last_px: tuple[float, float] | None = None
+		self._toy_still = 0
 		self._n = 0
 		self._bg: object | None = None
 		# Why: pylon-track associator needs the last ferret px as a prior.
@@ -52,11 +60,25 @@ class AnimalDetector:
 			return None
 		if prey_px is None and prey_xy_mm is not None:
 			prey_px = (prey_xy_mm[0] / self._gsd, prey_xy_mm[1] / self._gsd)
+		self._note_toy(prey_px)
 		hit = self._centroid(frame, img, prey_px)
 		# Why: pylon-track MOG2 keeps learning after warmup (lr 0.002).
 		self._learn(frame, img, 0.002)
 		self._prior_px = hit
 		return hit
+
+	def _note_toy(self, prey_px: tuple[float, float] | None) -> None:
+		last = self._toy_last_px
+		# Why a first sighting counts as moved: the toy may have just come into view (a blob);
+		# a toy parked since start is accepted as faded once the fade time has passed.
+		if last is None or prey_px is None or abs(prey_px[0] - last[0]) + abs(prey_px[1] - last[1]) > 2.0:
+			self._toy_still = 0
+		else:
+			self._toy_still += 1
+		self._toy_last_px = prey_px
+
+	def _toy_may_show(self) -> bool:
+		return self._toy_still < self._toy_fade_frames
 
 	def _learn(self, frame: CameraFrame, img, lr: float) -> None:
 		if img is not None:
@@ -71,7 +93,7 @@ class AnimalDetector:
 		if img is not None:
 			return _numpy_ferret(
 				img, self._bg, prey_px, self._exclude_px, self._min_area,
-				self._associator, self._prior_px, self._lone_is_toy,
+				self._associator, self._prior_px, self._lone_is_toy and self._toy_may_show(),
 			)
 		return _bytes_centroid(
 			bytes(frame.pixels),

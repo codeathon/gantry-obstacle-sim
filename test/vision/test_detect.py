@@ -138,3 +138,18 @@ def test_bytes_centroid_fallback() -> None:
 	assert xy is not None
 	assert abs(xy[0] - 3.0) < 0.1
 	assert abs(xy[1] - 3.0) < 0.1
+
+
+def test_lone_blob_is_the_animal_once_the_parked_toy_has_faded() -> None:
+	# Why: a toy parked longer than the background takes to absorb it is not a blob, so the
+	# only blob left is the animal (it was dropped forever before).
+	import vision.detect as d
+
+	det = _tiny_detector()
+	det._toy_fade_frames = 5
+	det.update(_frame(32, 32, bytearray(32 * 32), idx=1))
+	img = bytearray(32 * 32)
+	_paint(img, 32, 4, 14, 9, 19)
+	got = [det.update(_frame(32, 32, img, idx=i), prey_xy_mm=(20.0, 16.0)) for i in range(2, 9)]
+	assert got[0] is None and got[-1] is not None
+	assert d.TOY_FADE_FRAMES > 1000
