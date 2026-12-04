@@ -17,11 +17,16 @@ class AnimalDetector:
 		exclude_mm: float = 150.0,
 		warmup_frames: int = 30,
 		associator: ObjectAssociator | None = None,
+		lone_blob_is_toy: bool = True,
 	) -> None:
 		self._gsd = gsd_mm_per_px
 		self._min_area = min_area
 		self._exclude_px = exclude_mm / max(gsd_mm_per_px, 1e-6)
 		self._warmup = warmup_frames
+		# Why optional: a parked toy fades into the background, and then a lone blob is the
+		# animal, not the toy. Default keeps the live behaviour; the Sphero chase test can
+		# switch it off to measure the difference (tools/sphero_chase_test.py).
+		self._lone_is_toy = lone_blob_is_toy
 		self._n = 0
 		self._bg: object | None = None
 		# Why: pylon-track associator needs the last ferret px as a prior.
@@ -66,7 +71,7 @@ class AnimalDetector:
 		if img is not None:
 			return _numpy_ferret(
 				img, self._bg, prey_px, self._exclude_px, self._min_area,
-				self._associator, self._prior_px,
+				self._associator, self._prior_px, self._lone_is_toy,
 			)
 		return _bytes_centroid(
 			bytes(frame.pixels),
@@ -104,7 +109,8 @@ def _blend_bg(bg, img, lr: float):
 	return (1.0 - lr) * bg + lr * cur
 
 
-def _numpy_ferret(img, bg, prey_px, exclude_px: float, min_area: float, associator, prior_px):
+def _numpy_ferret(img, bg, prey_px, exclude_px: float, min_area: float, associator, prior_px,
+		lone_is_toy: bool = True):
 	import numpy as np
 
 	if bg is None:
@@ -113,7 +119,7 @@ def _numpy_ferret(img, bg, prey_px, exclude_px: float, min_area: float, associat
 	mask = np.abs(img.astype(np.float32) - bg_f) > 20.0
 	blobs = _numpy_blobs(mask, min_area)
 	# Why: one FOV blob with the encoder in-frame is the toy, not a ferret.
-	blobs = _drop_toy(blobs, prey_px, img.shape[1], img.shape[0], exclude_px)
+	blobs = _drop_toy(blobs, prey_px, img.shape[1], img.shape[0], exclude_px, lone_is_toy)
 	picked = associator.pick_ferret(blobs, prior_px)
 	if picked is None:
 		return None
@@ -126,13 +132,14 @@ def _drop_toy(
 	width: int,
 	height: int,
 	exclude_px: float,
+	lone_is_toy: bool = True,
 ) -> list[Blob]:
 	if prey_px is None or not blobs:
 		return blobs
 	# Why: Charuco tilt can park the encoder a few px outside the raster.
 	pad = max(exclude_px, 80.0)
 	in_frame = -pad <= prey_px[0] < width + pad and -pad <= prey_px[1] < height + pad
-	if in_frame and len(blobs) == 1:
+	if lone_is_toy and in_frame and len(blobs) == 1:
 		return []
 	r2 = exclude_px * exclude_px
 	return [
