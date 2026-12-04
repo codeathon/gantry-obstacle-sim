@@ -231,7 +231,9 @@ def test_ace_ferret_and_encoder_toy_share_arena() -> None:
 	assert abs(seen.y_mm - gy) < 1.0
 	assert abs(snap["prey"]["x_mm"] - ax) < 1e-6
 	assert abs(snap["prey"]["y_mm"] - ay) < 1e-6
-	assert "move_velocity" in sim.gantry.calls
+	# Why: the chase decided on this mapped scene (the engage policy holds still when the
+	# ferret is on the toy, so a velocity call is not guaranteed).
+	assert sim.controller.last_decision.enable_motion
 
 
 def test_set_pointer_marks_hud_dirty() -> None:

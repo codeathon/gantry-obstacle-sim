@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from chase.config import ChasePolicyConfig
+from chase.engage import EngageConfig, EngagePolicy
 from characterize.profile import FerretProfile, profile_from_spec
 from simulation.latency import LoopLatency, load_loop_latency
 
@@ -90,6 +91,12 @@ class SimConfig:
 	fake: bool = True
 	# Why: measured camera→Zaber timing (config/loop_latency.json); None = not measured yet.
 	latency: LoopLatency | None = None
+	# Why: the engagement policy's inputs, all measured (profile, latency, gantry).
+	engage: EngageConfig | None = None
+
+	def chase_policy(self):
+		"""Policy callable for ChaseController; None = the soft keep-away."""
+		return EngagePolicy(self.engage) if self.engage is not None else None
 
 	@property
 	def ferret_exclude_mm(self) -> float | None:
@@ -104,15 +111,18 @@ def load_sim_config(path: Path | None = None) -> SimConfig:
 	ch = raw["chase_policy"]
 	ferret = profile_from_spec(ch.get("ferret_profile", "worst_case"))
 	lat = load_loop_latency()
+	zaber = _zaber_config(raw["zaber"], lat)
+	period = int(raw["control"]["period_ms"])
 	return SimConfig(
 		camera=_camera_timing(raw["camera"], lat),
 		chase=_chase_policy(ch, ferret),
-		zaber=_zaber_config(raw["zaber"], lat),
-		control_period_ms=int(raw["control"]["period_ms"]),
+		zaber=zaber,
+		control_period_ms=period,
 		stale_frame_ms=float(raw["control"]["stale_frame_ms"]),
 		trial_timeout_s=float(raw["trial"]["timeout_s"]),
 		ferret=ferret,
 		latency=lat,
+		engage=_engage_config(ch, ferret, lat, zaber, period) if ch.get("kind") == "engage" else None,
 	)
 
 
@@ -164,6 +174,25 @@ def _chase_policy(ch: dict, ferret: FerretProfile) -> ChasePolicyConfig:
 		cone_half_angle_deg=float(ch.get("cone_half_angle_deg", 45.0)),
 		threat_distance_mm=float(ch.get("threat_distance_mm", pref)),
 		creep_distance_mm=float(ch.get("creep_distance_mm", pref * 2)),
+	)
+
+
+def _engage_config(ch: dict, ferret: FerretProfile, lat: LoopLatency | None, zb: ZaberConfig,
+		period_ms: int) -> EngageConfig:
+	# Why: the control loop adds half a period on average to the measured frame→toy delay.
+	delay_ms = (lat.frame_to_toy_ms if lat else 50.0) + period_ms / 2.0
+	e = ch.get("engage", {})
+	return EngageConfig(
+		capture_mm=ferret.capture_radius_mm,
+		lunge_mm=ferret.lunge_distance_mm,
+		ferret_accel_mm_s2=ferret.max_accel_mm_s2,
+		ferret_peak_mm_s=ferret.peak_speed_mm_s,
+		ferret_cruise_mm_s=ferret.max_speed_mm_s,
+		loop_delay_s=delay_ms * 1e-3,
+		toy_error_mm=lat.toy_error_mm if lat else 10.0,
+		gantry_accel_mm_s2=zb.max_accel_mm_s2,
+		gantry_speed_mm_s=zb.max_speed_mm_s,
+		**{k: (tuple(v) if k == "win_every" else v) for k, v in e.items() if not k.startswith("_")},
 	)
 
 

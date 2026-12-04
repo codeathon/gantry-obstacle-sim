@@ -90,6 +90,7 @@ class HuntSim:
 			pipeline=TrackingPipeline(
 				gsd, cam.frame_rate_fps, ground=ground, exclude_mm=self.cfg.ferret_exclude_mm
 			),
+			policy=self.cfg.chase_policy(),
 		)
 		exp.start()
 		return exp

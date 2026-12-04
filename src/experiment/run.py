@@ -27,6 +27,7 @@ def main(argv: list[str] | None = None) -> Experiment:
 		pipeline=TrackingPipeline(
 			cfg.camera.gsd_mm_per_px, cfg.camera.frame_rate_fps, exclude_mm=cfg.ferret_exclude_mm
 		),
+		policy=cfg.chase_policy(),
 	)
 	if args.live:
 		# Why: LatestImageOnly retrieve → detect mouse → 50 Hz move_velocity.
