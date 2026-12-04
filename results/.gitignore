@@ -1,0 +1,5 @@
+# Per-run folders are bulky (recording.csv at ~170 rows/s); the cumulative
+# prey_performance.csv is meant to be committed.
+sphero_chase/
+dry-run/
+sphero_calibration.json

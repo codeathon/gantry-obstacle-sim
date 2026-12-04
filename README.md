@@ -97,3 +97,28 @@ PYTHONPATH=src python -m characterize.run --sim --protocol reversals --duration 
 ```
 
 Protocols: `gantry_step`, `static_bait`, `sprint_lure`, `reversals`, `laps`, `random_walk`, `keepaway`. Session plan, file layout, accuracy and limits: [docs/ferret-characterization.md](docs/ferret-characterization.md).
+
+## Sphero chase test (prey toy vs a stand-in ferret)
+
+A Sphero (the rig's is a **Mini, `SM-6399`**) plays the ferret on the floor; the live stack (overhead Ace → `AnimalDetector` → `EngagePolicy` → `ChaseController` → Zaber) chases with the toy. The ball runs a script of ferret modes — `still, stalk, approach, sprint` (close in, then lunge from the profile's lunge distance), `orbit, zigzag, retreat, rest, bouts` (kit bouts/rests) — at the speeds and accelerations in `config/ferret_profile.json` (default: P30–51 worst case; `--age-pnd 40` for a band), capped to what the ball can do. Every cap is printed and logged.
+
+```bash
+pip install -e ".[pylon,zaber,sphero]"            # spherov2 + bleak (BlueZ over D-Bus)
+# Ubuntu BLE: adapter on, user allowed to use it (log out/in after usermod)
+sudo usermod -aG bluetooth $USER; bluetoothctl power on
+echo 1 | sudo tee /sys/bus/usb-serial/devices/ttyUSB0/latency_timer
+
+python3 tools/sphero_chase_test.py --list                                   # BLE scan
+python3 tools/sphero_chase_test.py --dry-run                                # anywhere, no hardware (~1 min)
+python3 tools/sphero_chase_test.py --sphero-name SM-6399 --calibrate        # first run: full speed calibration
+python3 tools/sphero_chase_test.py --sphero-name SM-6399                    # later runs (aim re-measured every run)
+python3 tools/sphero_chase_test.py --sphero-name SM-6399 --script sprint:20,bouts:30 --repeat 2
+```
+
+Each run: the camera learns the empty arena (**it asks you to lift the ball off the floor, then to place it** — the detector's first frame becomes its background), a square of short rolls measures the ball's aim (and with `--calibrate` its mm/s per speed unit, top speed and acceleration on this floor → `config/sphero_calibration.json`), a tracking check, then the script. Ctrl-C, losing the ball for 8 s, or < 15 % battery stops ball and gantry; what was recorded is still scored.
+
+The ball is steered by the test's own tracker (`src/prey_eval/ball_tracker.py`), not by the chase stack's ferret track, so the stack's tracking failures show up in the metrics instead of in the stimulus. The tracking check reports whether `AnimalDetector` saw the ball, followed a ghost, or snapped by a stripe; it warns and marks the run (`check_ok=0`); `--strict-check` stops instead.
+
+Known stack limits this test exposes (production defaults unchanged): the detector drops a lone blob as "the toy" once the parked toy has faded into its background, and it ignores a 150 mm disc round the toy, which hides a 42 mm Mini at catch range. To measure the policy with those two switched off for the test only: `--lone-blob-is-ferret --stack-exclude-mm 70`.
+
+Results: `results/sphero_chase/<run_id>/` (`recording.csv` per frame/decision/command, `events.csv`, `metrics.json`, `meta.json`) and one row per run appended to `results/prey_performance.csv` (dry runs: `results/dry-run/`). Metrics: policy states visited / entries / time share / dwell / transitions; response per lunge and approach onset (ball seen moving → policy reacts → encoder shows the toy moving, p50/p90); gap vs the policy's safe gap, planned wins vs unplanned catches, commanded vs encoder toy velocity, error of the policy's ferret look-ahead; how often the stack saw the ball (and how often inside the toy's ignore disc); and per mode the ferret's speed vs commanded vs achieved.

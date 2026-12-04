@@ -13,8 +13,8 @@ events.csv, metrics.json, meta.json) and appends one row to results/prey_perform
 
 	python3 tools/sphero_chase_test.py --dry-run                          # anywhere, no hardware
 	python3 tools/sphero_chase_test.py --list                             # scan for Spheros
-	python3 tools/sphero_chase_test.py --sphero-name SB-1234 --calibrate  # first run on the rig
-	python3 tools/sphero_chase_test.py --sphero-name SB-1234 --script sprint:20,bouts:30
+	python3 tools/sphero_chase_test.py --sphero-name SM-6399 --calibrate  # first run on the rig
+	python3 tools/sphero_chase_test.py --sphero-name SM-6399 --script sprint:20,bouts:30
 
 Ctrl-C stops the Sphero and the gantry and still saves what was recorded.
 """
@@ -41,7 +41,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
 	p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
 	p.add_argument("--dry-run", action="store_true", help="simulated Sphero, gantry and camera")
 	p.add_argument("--list", action="store_true", help="scan for Spheros over BLE and exit")
-	p.add_argument("--sphero-name", default=None, help="BLE name (e.g. SB-1234, SM-ABCD); default first found")
+	p.add_argument("--sphero-name", default=None, help="BLE name, e.g. SM-6399 (case and hyphen ignored); default first Sphero found")
 	p.add_argument("--model", default="mini", help="dry run only: mini | bolt | sprk")
 	p.add_argument("--age-pnd", type=float, default=None,
 		help="ferret age band from config/ferret_profile.json; default the P30–51 worst case")
@@ -65,6 +65,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
 	p.add_argument("--battery-min", type=float, default=15.0, help="stop below this charge (%%)")
 	p.add_argument("--sphero-level", type=int, default=30, help="dry run: ball grey level (Mini body ~30, white ~193)")
 	p.add_argument("--render-width", type=int, default=640, help="dry run: rendered camera width (px)")
+	p.add_argument("--no-prompt", action="store_true",
+		help="live: do not ask to lift/place the ball (it must then be off the floor at start)")
 	p.add_argument("--note", default="")
 	return p.parse_args(argv)
 
@@ -91,7 +93,8 @@ def main(argv: list[str] | None = None) -> dict:
 	opts = SessionOptions(parse_script(a.script, targets, a.repeat), targets, full_calibration=a.calibrate,
 		strict_check=a.strict_check, battery_min_pct=a.battery_min, standoff_mm=a.standoff_mm, seed=a.seed,
 		# Why: a dry run must not overwrite the real Sphero's stored calibration.
-		cal_path=results / "sphero_calibration.json" if a.dry_run else None)
+		cal_path=results / "sphero_calibration.json" if a.dry_run else None,
+		prompt=None if a.dry_run or a.no_prompt else input)
 	res = Session(rig, opts).run()
 	info = run_info(a, res, rig, profile.label)
 	run_dir, metrics = save_run(results, info, res, rig)

@@ -13,6 +13,8 @@ dependencies = [
 zaber = ["zaber-motion>=7.0"]
 pylon = ["pypylon>=3.0", "numpy>=1.26"]
 dev = ["pytest>=8.0"]
+# Why: the Sphero chase test (tools/sphero_chase_test.py) drives the ball over BLE.
+sphero = ["spherov2>=0.12", "bleak>=0.22", "numpy>=1.26", "opencv-python-headless>=4.8"]
 # Why: offline retracking/analysis — OpenCV labelling + numpy; scipy is the fallback.
 analysis = ["numpy>=1.26", "opencv-python-headless>=4.8"]
 
