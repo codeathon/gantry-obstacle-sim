@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -134,12 +135,13 @@ class ZaberGantry:
 		vx_mm_s, vy_mm_s = self._cap_vel(vx_mm_s, vy_mm_s)
 		if self._same_vel_cmd(vx_mm_s, vy_mm_s):
 			return
+		dvx, dvy = vx_mm_s - (self._cmd_vx or 0.0), vy_mm_s - (self._cmd_vy or 0.0)
 		self._cmd_vx, self._cmd_vy = vx_mm_s, vy_mm_s
 		self._note("move_velocity", f"v=({vx_mm_s:.0f},{vy_mm_s:.0f})")
 		if self._x_axis is None:
 			self._vx, self._vy = vx_mm_s, vy_mm_s
 			return
-		self._move_vel_hw(vx_mm_s, vy_mm_s)
+		self._move_vel_hw(vx_mm_s, vy_mm_s, *split_accel(dvx, dvy, self.settings.max_accel_mm_s2))
 
 	def stop(self) -> None:
 		# Why: trial end and stale frames must decelerate both axes.
@@ -268,11 +270,11 @@ class ZaberGantry:
 			self._vx = self._vy = 0.0
 		self._refresh(force=True)
 
-	def _move_vel_hw(self, vx: float, vy: float) -> None:
+	def _move_vel_hw(self, vx: float, vy: float, ax: float = 0.0, ay: float = 0.0) -> None:
 		# Why: lockstep signatures differ; a throw used to kill the web hunt loop.
 		try:
-			_axis_move_vel(self._x_axis, vx, self._units)
-			_axis_move_vel(self._y_axis, vy, self._units)
+			_axis_move_vel(self._x_axis, vx, self._units, ax)
+			_axis_move_vel(self._y_axis, vy, self._units, ay)
 		except Exception as exc:
 			self._note("move_velocity_error", str(exc)[:80])
 
@@ -396,8 +398,29 @@ def _move_kw(units, speed: float, accel: float, cap_mm_s: float) -> dict:
 	return kw
 
 
-def _axis_move_vel(axis, vel: float, units) -> None:
+def split_accel(dvx: float, dvy: float, a_max: float) -> tuple[float, float]:
+	"""Per-axis accelerations that change the velocity along a straight line at a_max overall.
+
+	Why: each axis used its own full acceleration, so a diagonal start or reversal pushed the
+	toy at up to √2 × the 4.3 m/s² the magnet was tested to hold, and the toy came off
+	(rig, 3 Dec 2026). Splitting by each axis's share of the change keeps the total at a_max.
+	"""
+	dv = math.hypot(dvx, dvy)
+	if a_max <= 0.0 or dv < 1e-6:
+		return 0.0, 0.0
+	floor = 0.02 * a_max  # Why: 0 would mean "use the controller default" (full accel)
+	return max(floor, a_max * abs(dvx) / dv), max(floor, a_max * abs(dvy) / dv)
+
+
+def _axis_move_vel(axis, vel: float, units, accel: float = 0.0) -> None:
 	# Why: Lockstep.move_velocity often has no unit/wait kwargs (TypeError).
+	if units is not None and accel > 0.0:
+		try:
+			axis.move_velocity(vel, units.VELOCITY_MILLIMETRES_PER_SECOND, accel,
+				units.ACCELERATION_MILLIMETRES_PER_SECOND_SQUARED)
+			return
+		except TypeError:
+			pass
 	if units is not None:
 		try:
 			axis.move_velocity(

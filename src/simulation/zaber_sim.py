@@ -224,8 +224,16 @@ class SimulatedGantry:
 			self._mode = "idle"
 
 	def _step_velocity(self, dt_s: float) -> None:
-		self.vx_mm_s = _approach_speed(self.vx_mm_s, self._cmd_vx, self.max_accel, dt_s)
-		self.vy_mm_s = _approach_speed(self.vy_mm_s, self._cmd_vy, self.max_accel, dt_s)
+		# Why one vector limit, not one per axis: the real client now splits a_max between the
+		# axes (zaber.client.split_accel) so the toy never sees more than the magnet holds.
+		dvx, dvy = self._cmd_vx - self.vx_mm_s, self._cmd_vy - self.vy_mm_s
+		dv = math.hypot(dvx, dvy)
+		step = self.max_accel * dt_s
+		if dv <= step:
+			self.vx_mm_s, self.vy_mm_s = self._cmd_vx, self._cmd_vy
+		else:
+			self.vx_mm_s += dvx * step / dv
+			self.vy_mm_s += dvy * step / dv
 		cap = self.max_speed
 		sp = math.hypot(self.vx_mm_s, self.vy_mm_s)
 		if sp > cap and sp > 1e-6:

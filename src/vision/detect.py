@@ -176,6 +176,9 @@ def _numpy_blobs(mask, min_area: float, max_span_px: float = 600.0) -> list[Blob
 	# Why: 4× downsample keeps CC cheap at 1920×1200 without OpenCV.
 	step = 4 if mask.shape[0] * mask.shape[1] > 64 * 64 else 1
 	small = mask[::step, ::step]
+	fast = _cv_blobs(small, step, min_area, max_span_px)
+	if fast is not None:
+		return fast
 	h, w = small.shape
 	seen = np.zeros((h, w), dtype=np.uint8)
 	blobs: list[Blob] = []
@@ -188,6 +191,27 @@ def _numpy_blobs(mask, min_area: float, max_span_px: float = 600.0) -> list[Blob
 			if blob.area_px >= min_area and span <= max_span_px:
 				blobs.append(blob)
 	return blobs
+
+
+def _cv_blobs(small, step: int, min_area: float, max_span_px: float) -> list[Blob] | None:
+	"""Same blobs as the flood fill below (4-connected, same area/centroid/span), via OpenCV.
+
+	Why: the pure-Python flood fill took ~150 ms a frame on the rig's noisy striped floor
+	(3 Dec 2026), holding the whole chase loop to ~6 of the camera's 169 frames/s.
+	"""
+	try:
+		import cv2
+		import numpy as np
+	except ImportError:
+		return None
+	n, _, stats, cent = cv2.connectedComponentsWithStats(np.ascontiguousarray(small, dtype=np.uint8), connectivity=4)
+	out: list[Blob] = []
+	for i in range(1, n):
+		area = float(stats[i, cv2.CC_STAT_AREA] * step * step)
+		span = (max(stats[i, cv2.CC_STAT_WIDTH], stats[i, cv2.CC_STAT_HEIGHT]) - 1) * step
+		if area >= min_area and span <= max_span_px:
+			out.append(Blob(float(cent[i][0]) * step, float(cent[i][1]) * step, area))
+	return out
 
 
 def _flood(small, seen, y0: int, x0: int, step: int) -> tuple[Blob, float]:
