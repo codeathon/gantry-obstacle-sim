@@ -10,7 +10,7 @@ import dataclasses
 
 from prey_eval.errors import Abort
 from sphero.calibrate_run import FULL_LEVELS, QUICK_UNITS, SquareCalibrator
-from sphero.calibration import Calibration, fit_calibration, load_calibration, save_calibration
+from sphero.calibration import Calibration, calibration_problems, fit_calibration, load_calibration, save_calibration
 from sphero.check import check_tracking
 
 
@@ -21,6 +21,10 @@ class CalibrationPhase:
 	def run(self) -> None:
 		s, r, o = self.s, self.s.rig, self.s.o
 		stored = load_calibration(r.sphero.name, o.cal_path)
+		if stored is not None and calibration_problems(stored, True):
+			# Why: an older build saved implausible fits; redo a full one rather than reuse it.
+			s.event("session", "stored_calibration_ignored", problems=calibration_problems(stored, True))
+			stored = None
 		full = o.full_calibration or stored is None
 		# Why one quick level at ~300 mm/s: enough to re-measure the aim and spot speed drift.
 		quick = (min(120, max(30, stored.units_for(300.0))),) if stored else (QUICK_UNITS,)
@@ -34,6 +38,12 @@ class CalibrationPhase:
 		s.run_for(o.still_s, lambda tk: still.append(tk.ferret) if tk.new_frame else None)
 		fade = self._time_to_fade()
 		fit = fit_calibration(cal.legs, r.sphero.name, r.sphero.model)
+		bad = calibration_problems(fit, full)
+		if bad:
+			s.event("session", "calibration_rejected", problems=bad)
+			raise Abort("calibration rejected (not saved): " + "; ".join(bad) + ". Usually the ball was "
+				"against a wall or the camera lost it. Put it near the middle, clear of the toy, and run "
+				"again with --calibrate.")
 		s.cal = fit if full else stored.with_heading(fit)
 		if full:
 			save_calibration(fit, o.cal_path)

@@ -19,6 +19,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+MIN_ROLL_UNITS = 30  # slowest level FULL_LEVELS drives; below it a Mini may not roll
 DEFAULT_PATH = Path(__file__).resolve().parents[2] / "config" / "sphero_calibration.json"
 
 
@@ -65,10 +66,14 @@ class Calibration:
 		if mm_s <= 0.0 or not self.speed_table:
 			return 0
 		pts = [(0, 0.0)] + [p for p in self.speed_table if p[1] > 0]
+		units = int(pts[-1][0])
 		for (u0, v0), (u1, v1) in zip(pts, pts[1:]):
 			if mm_s <= v1:
-				return int(round(u0 + (u1 - u0) * (mm_s - v0) / max(v1 - v0, 1e-6)))
-		return int(pts[-1][0])
+				units = int(round(u0 + (u1 - u0) * (mm_s - v0) / max(v1 - v0, 1e-6)))
+				break
+		# Why a floor: a Mini does not roll below ~25–30 units (more against a wall), so slow
+		# commands interpolated from (0, 0) left the ball sitting still.
+		return max(units, min(MIN_ROLL_UNITS, int(pts[-1][0])))
 
 	def with_heading(self, other: "Calibration") -> "Calibration":
 		"""Stored speed table + this run's aim (the aim changes every time it connects)."""
@@ -154,6 +159,21 @@ def fit_calibration(legs: list[Leg], sphero: str, model: str) -> Calibration:
 		response_s=_median(onsets) if onsets else None, residual_deg=res,
 		measured=time.strftime("%Y-%m-%d %H:%M:%S"),
 	)
+
+
+def calibration_problems(cal: Calibration, full: bool) -> list[str]:
+	"""Why: a run of 3 Dec 2026 stored 100 units = 3 mm/s and a 43° aim error (ball pinned
+	on a wall, tracker on a ghost) and then drove the whole chase on it. Refuse such a fit."""
+	out = []
+	if cal.residual_deg > 20.0:
+		out.append(f"heading legs disagree by {cal.residual_deg:.0f}° (want under 20°)")
+	if full:
+		v = [mm for _, mm in cal.speed_table]
+		if len(v) < 2 or any(b < 0.8 * a for a, b in zip(v, v[1:])):
+			out.append("speed does not rise with drive level: " + ", ".join(f"{u}→{mm:.0f}" for u, mm in cal.speed_table))
+		if cal.max_speed_mm_s < 200.0:
+			out.append(f"top speed {cal.max_speed_mm_s:.0f} mm/s (a Mini should reach 400+)")
+	return out
 
 
 def _median(v: list[float]) -> float:

@@ -7,6 +7,7 @@ and whenever anything raises — the finally block always stops the ball and the
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from sphero.command import Commander
 from sphero.emulator import FerretEmulator
 from sphero.protocol import caps_for
 from sphero.script import ModeTargets, Segment
+from sphero.wall_learn import WallLearner
 from sphero.walls import inset
 
 
@@ -77,6 +79,7 @@ class Session:
 		self.t0 = 0.0
 		self._seen_t, self._me, self._dec_id = -1e9, None, None
 		self._learning = False
+		self._ms: tuple = ("", "")
 		self.tracker: BallTracker | None = None
 		self.cal: Calibration | None = None
 
@@ -119,7 +122,7 @@ class Session:
 		if r.sim_sphero is not None:
 			r.sim_sphero.present = on_floor
 		elif self.o.prompt is not None:
-			self.o.prompt("Place the Sphero on the arena floor and press Enter " if on_floor else
+			self.o.prompt("Place the Sphero near the middle of the floor, clear of the toy and the walls, and press Enter " if on_floor else
 				"Lift the Sphero off the floor (out of the camera view) and press Enter ")
 
 	def _warmup(self) -> None:
@@ -127,18 +130,34 @@ class Session:
 		its background, so a ball in it would leave a same-sized ghost where it stood."""
 		self._place(False)
 		self._learning = True
-		self.run_for(self.o.warmup_s, lambda tk: None)
+		frames: list[float] = []
+		self.run_for(self.o.warmup_s, lambda tk: frames.append(tk.t) if tk.new_frame else None)
 		self._learning = False
+		self.tracker.note_toy(self.rig.exp.prey_arena_xy(), self.toy_r)
+		self._loop_rate(frames)
 		self._place(True)
 		self.event("session", "placed")
 		self.run_for(0.3, lambda tk: None)
+
+	def _loop_rate(self, frames: list[float]) -> None:
+		"""Frames the loop actually handles per second. Why: the 3 Dec 2026 run handled ~6/s
+		of the camera's 169, so the ball was steered on positions 160 ms old."""
+		fps = (len(frames) - 1) / (frames[-1] - frames[0]) if len(frames) > 2 and frames[-1] > frames[0] else 0.0
+		self.res.meta["loop_fps"] = round(fps, 1)
+		self.event("session", "loop_rate", fps=round(fps, 1), camera_fps=self.rig.meta.get("fps"))
+		if fps < 60.0:
+			print(f"WARNING: the loop handles only {fps:.0f} frames/s (camera {self.rig.meta.get('fps')}). "
+				"Steering and scoring will lag; see per-frame timing in recording.csv (loop_ms).")
 
 	def _chase(self) -> None:
 		r, o = self.rig, self.o
 		self.emu = FerretEmulator(o.script, o.targets, self.caps, self.walls, seed=o.seed, standoff_mm=o.standoff_mm)
 		self.cmd = Commander(r.sphero, self.cal)
 		self.lost = LostHandler(self.cmd, self.walls, abort_s=o.lost_abort_s)
-		self.stuck = StuckDetector()
+		# Why relative: the 3 Dec 2026 Mini topped out at 90 mm/s, under the old fixed 150, so a
+		# lock on a still ghost was never caught. Slow balls also need a longer window.
+		self.stuck = StuckDetector(window_s=1.0, min_cmd_mm_s=min(80.0, 0.5 * self.caps.max_speed_mm_s), min_move_mm=15.0)
+		self.wall_learn = WallLearner(self.walls)
 		self.res.static_caps = self.emu.static_caps()
 		r.exp.on_operator_key("s")
 		self.event("session", "trial_start")
@@ -148,11 +167,11 @@ class Session:
 
 	def _chase_tick(self, tk: Tick) -> bool:
 		if self.stuck.update(tk.t, tk.me, self.emu.cmd):
-			self.event("session", "tracker_stuck", at=[round(v, 1) for v in tk.me])
-			self.tracker.forget(*tk.me)
-			self._seen_t = -1e9
-			tk.me = None
+			self._stalled(tk)
 		intent = self.emu.update(tk.t, tk.me, tk.toy)
+		if tk.me is not None and self.wall_learn.backing_off(tk.t):
+			intent.course_deg = self.wall_learn.backoff_course(*tk.me)
+			intent.speed_mm_s = self.wall_learn.backoff_mm_s
 		if intent.phase == "lost":
 			sent, ev = self.lost.lost(tk.t, self._me, tk.toy, self._near_toy())
 			if ev:
@@ -171,6 +190,20 @@ class Session:
 			self._battery_ok()
 		return self.emu.done
 
+	def _stalled(self, tk: Tick) -> None:
+		"""Commanded to roll, seen still: a real wall first (see sphero.wall_learn), a
+		tracker locked on the wrong blob if it happens again at the same spot."""
+		at = [round(v, 1) for v in tk.me]
+		if self.wall_learn.stalled(tk.t, tk.me[0], tk.me[1], self.emu.course):
+			walls = self.wall_learn.box
+			self.walls = self.emu.walls = self.lost.walls = walls
+			self.event("session", "wall_learned", at=at, walls=[round(v, 1) for v in walls])
+			return
+		self.event("session", "tracker_stuck", at=at)
+		self.tracker.forget(*tk.me)
+		self._seen_t = -1e9
+		tk.me = None
+
 	def _near_toy(self) -> bool:
 		row = next((r for r in reversed(self.res.rows) if r.get("ball_valid")), None)
 		return bool(row and row.get("gap_arena_mm", 1e9) < self.toy_r + 60.0)
@@ -181,12 +214,16 @@ class Session:
 		r = self.rig
 		r.advance(self.o.tick_s)
 		t = r.now()
+		c0 = time.perf_counter()
 		got = r.exp.chase_feed_loop(r.poll_time(t))
+		c1 = time.perf_counter()
 		toy = r.exp.prey_arena_xy()
 		ferret = None
 		if got is not None:
 			ferret = (got.ferret.x_mm, got.ferret.y_mm) if got.ferret.valid else None
 			self._track(t, r.tap.last, toy)
+			# Why: CPU ms per stage, to find what holds the loop below the camera's rate.
+			self._ms = (round((c1 - c0) * 1e3, 2), round((time.perf_counter() - c1) * 1e3, 2))
 		self.ball_now = self._me if t - self._seen_t <= self.o.fresh_s else None
 		return Tick(t, got is not None, self.ball_now, ferret, toy)
 
@@ -216,7 +253,9 @@ class Session:
 		if tk.new_frame or sent is not None or d != self._dec_id:
 			self._dec_id = d
 			ball = tk.me if tk.new_frame else None
-			self.res.rows.append(snapshot(self.rig, tk.t - self.t0, tk.new_frame, intent, sent, ball))
+			row = snapshot(self.rig, tk.t - self.t0, tk.new_frame, intent, sent, ball)
+			row["stack_ms"], row["track_ms"] = self._ms if tk.new_frame else ("", "")
+			self.res.rows.append(row)
 
 	def event(self, source: str, kind: str, **detail) -> None:
 		self.res.events.append((self.rig.now() - self.t0, source, kind, detail))

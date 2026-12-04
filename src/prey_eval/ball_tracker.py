@@ -47,12 +47,18 @@ class BallTracker:
 		self.prior: tuple[float, float] | None = None  # tracker px
 		self._last_img = None
 		self.n = 0
+		self.park: tuple[float, float, float] | None = None  # toy (x, y, r) tracker px while learning
 
 	def _img(self, frame: CameraFrame):
 		import numpy as np
 
 		img = np.frombuffer(frame.pixels, np.uint8).reshape(frame.height_px, frame.width_px)
 		return img[:: self.step, :: self.step].astype(np.float32)
+
+	def note_toy(self, toy_mm: tuple[float, float], toy_r_mm: float) -> None:
+		"""Where the toy sat while the empty arena was learned."""
+		x, y = self.mm_to_px(*toy_mm)
+		self.park = (x / self.step, y / self.step, toy_r_mm / self.gsd)
 
 	def learn(self, frame: CameraFrame) -> None:
 		"""Empty arena (ball lifted): running mean."""
@@ -71,6 +77,7 @@ class BallTracker:
 		mask = np.abs(img - self.bg) > self.thresh
 		tx, ty = self.mm_to_px(*toy_mm)
 		tx, ty, tr = tx / self.step, ty / self.step, toy_r_mm / self.gsd
+		self._unpark(img, tx, ty)
 		_clear_disc(mask, tx, ty, tr)
 		# Why: ball touching the toy merges into one blob whose remains sit just outside the
 		# cleared disc; call that lost (the session backs off) rather than a position.
@@ -81,6 +88,24 @@ class BallTracker:
 		if hit is None:
 			return None
 		return self.px_to_mm(hit[0] * self.step, hit[1] * self.step)
+
+	def _unpark(self, img, tx: float, ty: float) -> None:
+		"""Once the toy has left its parking spot, learn that spot at once. Why: the toy was
+		in the empty-arena picture, so its bare spot reads as a toy-sized blob; on 3 Dec 2026
+		the tracker locked onto it for a whole run (a lock is never learned away)."""
+		if self.park is None:
+			return
+		px, py, pr = self.park
+		if math.hypot(tx - px, ty - py) < 2.0 * pr + self.r_px:
+			return
+		if self.prior is not None and math.hypot(self.prior[0] - px, self.prior[1] - py) < pr + 2 * self.r_px:
+			return  # the ball is there now; try again when it has moved on
+		import numpy as np
+
+		disc = np.zeros(self.bg.shape, bool)
+		_clear_disc(disc, px, py, pr + 2 * self.r_px, value=True)
+		self.bg[disc] = img[disc]
+		self.park = None
 
 	def _pick(self, blobs):
 		ok = [b for b in blobs if 0.3 * self.area <= b[2] <= 3.5 * self.area]

@@ -22,7 +22,7 @@ RECORD_COLUMNS = [
 	"ferret_valid", "ferret_x", "ferret_y", "ferret_vx", "ferret_vy", "ferret_rail_x", "ferret_rail_y",
 	"toy_x", "toy_y", "toy_rail_x", "toy_rail_y", "toy_rail_vx", "toy_rail_vy",
 	"reason", "enable", "cmd_vx", "cmd_vy", "threat", "gap_rail_mm", "gap_arena_mm", "ferret_gap_rail_mm",
-	"approaches", "wins", "unplanned",
+	"approaches", "wins", "unplanned", "stack_ms", "track_ms",
 ]
 EVENT_COLUMNS = ["t_s", "source", "event", "detail"]
 
