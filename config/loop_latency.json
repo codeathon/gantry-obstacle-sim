@@ -1,6 +1,6 @@
 {
 	"measured": "2026-12-03",
-	"source": "loop_latency_marker.json, loop_latency_marker2.json (tools/loop_latency_test.py)",
+	"source": "Y: loop_latency_marker.json, loop_latency_marker2.json (tools/loop_latency_test.py)",
 	"axis": "Y",
 	"camera": {
 		"exposure_ms": 2.0,
@@ -17,5 +17,14 @@
 		"lag_ms": 10.2,
 		"error_p90_mm": 9.45,
 		"diameter_mm": null
+	},
+	"per_axis": {
+		"Y": {
+			"motion_onset_ms": 21.2,
+			"toy_lag_ms": 10.2,
+			"toy_error_p90_mm": 9.45,
+			"toy_diameter_mm": null,
+			"source": "loop_latency_marker.json, loop_latency_marker2.json"
+		}
 	}
 }

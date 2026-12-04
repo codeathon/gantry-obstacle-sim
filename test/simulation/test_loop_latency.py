@@ -105,3 +105,16 @@ def test_marker_calibration_refuses_a_floor_coloured_tape():
 	args = types.SimpleNamespace(thr=30, min_area_px=300, scale=0.5, marker_level=None)
 	with pytest.raises(SystemExit, match="too close to the floor"):
 		llt.calibrate_marker(bg, img, args)
+
+
+def test_import_keeps_y_when_x_is_added_and_plans_for_the_slower_axis():
+	imp = _tool("import_loop_latency")
+	run = lambda ax, onset, lag: {"run": f"{ax}.json", "axis": ax, "exposure_ms": 2.0, "frame_interval_ms": 5.91,
+		"marker": None, "toy": {"lag_ms": lag, "error_p90_mm": 8.0},
+		"median": {"capture": 7.8, "detect": 1.0, "decide": 1.2, "command_rtt": 11.0, "motion_onset": onset}}
+	y_only = imp.pool([run("Y", 21.2, 10.0)])
+	both = imp.pool([run("X", 25.0, 14.0)], y_only)
+	assert set(both["per_axis"]) == {"X", "Y"}
+	assert both["per_axis"]["Y"]["motion_onset_ms"] == 21.2
+	assert both["median_ms"]["motion_onset"] == 25.0
+	assert both["toy"]["lag_ms"] == 14.0

@@ -14,7 +14,8 @@ Measures, per trial and summarised (p50 / p90 / max):
 Also reports the camera's real frame interval and dropped frames.
 
 Needs: pypylon, opencv-python(-headless), numpy, zaber-motion. The toy must be in view of
-the camera and on a clear patch of floor. The Y axis moves at most ~80 mm per trial.
+the camera and on a clear patch of floor. The tested axis (--axis y or x) moves at most
+~100 mm per trial.
 
 	python3 tools/loop_latency_test.py --port /dev/ttyACM0                 # auto-picks the fastest camera
 	python3 tools/loop_latency_test.py --port /dev/ttyACM0 --serial 4052... --trials 50
@@ -247,9 +248,10 @@ def calibrate_marker(bg: np.ndarray, img: np.ndarray, args) -> tuple[MarkerDetec
 # ==========================================================================
 
 class Toy:
-	"""Moves the Y axis (single motor, lightest) with zaber-motion; X stays put."""
+	"""Moves one gantry axis with zaber-motion: Y (single motor) or X (lockstep pair);
+	the other axis stays put."""
 
-	def __init__(self, port: str) -> None:
+	def __init__(self, port: str, axis: str = "y") -> None:
 		from zaber_motion import Units
 		from zaber_motion.ascii import Connection
 
@@ -261,32 +263,50 @@ class Toy:
 		self.dev = next((d for d in devs if d.axis_count > 0), None)
 		if self.dev is None:
 			sys.exit("no Zaber controller with axes on this port")
-		x_axes = []
+		x_axes, ls = self._lockstep()
+		y_num = next(i for i in range(1, self.dev.axis_count + 1) if i not in x_axes)
+		if axis == "x":
+			if not x_axes:
+				sys.exit("--axis x: no enabled lockstep group 1 on this controller")
+			# Why: X is two motors in lockstep; move the group, read settings off its first axis.
+			self.ax, primary, self.name = ls, self.dev.get_axis(x_axes[0]), f"X (lockstep axes {x_axes})"
+		else:
+			self.ax = primary = self.dev.get_axis(y_num)
+			self.name = f"Y (axis {y_num})"
+		self.axis_label = axis.upper()
+		# Why: read the encoder off a motor; lockstep groups do not all expose a position.
+		self.primary = primary
+		self._read_settings(primary, [self.dev.get_axis(a) for a in (x_axes if axis == "x" else [y_num])])
+		print(f"zaber {self.dev.name}: moving {self.name}, travel {self.lo:.0f}-{self.hi:.0f} mm, "
+			f"stored accel {self.accel:.0f} mm/s², maxspeed {self.maxspeed:.0f} mm/s")
+
+	def _lockstep(self):
 		try:
 			ls = self.dev.get_lockstep(1)
 			if ls.is_enabled():
-				x_axes = list(ls.get_axis_numbers())
+				return list(ls.get_axis_numbers()), ls
 		except Exception:
 			pass
-		self.y_num = next(i for i in range(1, self.dev.axis_count + 1) if i not in x_axes)
-		self.ax = self.dev.get_axis(self.y_num)
-		L = Units.LENGTH_MILLIMETRES
-		self.lo = self.ax.settings.get("limit.min", L)
-		self.hi = self.ax.settings.get("limit.max", L)
-		self.accel = self.ax.settings.get("accel", Units.ACCELERATION_MILLIMETRES_PER_SECOND_SQUARED)
+		return [], None
+
+	def _read_settings(self, primary, motors) -> None:
+		U = self.U
+		L = U.LENGTH_MILLIMETRES
+		self.lo = primary.settings.get("limit.min", L)
+		self.hi = primary.settings.get("limit.max", L)
+		self.accel = primary.settings.get("accel", U.ACCELERATION_MILLIMETRES_PER_SECOND_SQUARED)
+		self.maxspeed = primary.settings.get("maxspeed", U.VELOCITY_MILLIMETRES_PER_SECOND)
 		# Why: a previous stall (FS) leaves a fault flag that blocks or confuses the next move.
-		try:
-			flags = self.ax.warnings.clear_flags()
-			if flags:
-				print(f"cleared Y warning flags: {sorted(flags)}")
-		except Exception:
-			pass
-		self.maxspeed = self.ax.settings.get("maxspeed", Units.VELOCITY_MILLIMETRES_PER_SECOND)
-		print(f"zaber {self.dev.name}: moving Y = axis {self.y_num} (X lockstep axes {x_axes or 'none'}), "
-			f"travel {self.lo:.0f}-{self.hi:.0f} mm, stored accel {self.accel:.0f} mm/s², maxspeed {self.maxspeed:.0f} mm/s")
+		for m in motors:
+			try:
+				flags = m.warnings.clear_flags()
+				if flags:
+					print(f"cleared axis {m.axis_number} warning flags: {sorted(flags)}")
+			except Exception:
+				pass
 
 	def pos(self) -> float:
-		return self.ax.get_position(self.U.LENGTH_MILLIMETRES)
+		return self.primary.get_position(self.U.LENGTH_MILLIMETRES)
 
 	def goto(self, mm: float, speed: float = 300.0, accel: float = 1000.0) -> None:
 		# Why: stored defaults (2.6 m/s) stalled Y on the rig; positioning is not what we test.
@@ -412,7 +432,7 @@ def run(args) -> dict:
 
 	sync = ClockSync(cam)
 	cam.StartGrabbing(pylon.GrabStrategy_LatestImageOnly)
-	toy = Toy(args.port)
+	toy = Toy(args.port, args.axis)
 	try:
 		centre = (toy.lo + toy.hi) / 2
 		print("building background (toy visits 5 positions)…")
@@ -488,7 +508,7 @@ def _encoder_trials(toy, args, centre) -> list[float]:
 
 
 def _px_per_mm(cam, det, toy, centre: float, span: float = 100.0) -> float | None:
-	"""Image scale along Y from two known toy positions. Why: converts the 'moved' pixel
+	"""Image scale along the tested axis from two known toy positions. Why: converts the 'moved' pixel
 	threshold to mm so the acceleration build-up can be taken out of the delay."""
 	pts = []
 	for y in (centre - span / 2, centre + span / 2):
@@ -515,7 +535,7 @@ def _report(args, sync, cstats, t_det, trials, enc, toy, px_per_mm, marker=None)
 	b_seen = _buildup_ms(seen_mm, toy.accel) if seen_mm else 0.0
 	b_enc = _buildup_ms(0.2, toy.accel)
 	rep = {
-		"gantry": {"axis": toy.y_num, "stored_accel_mm_s2": round(toy.accel, 1), "stored_maxspeed_mm_s": round(toy.maxspeed, 1),
+		"gantry": {"axis": toy.axis_label, "moved": toy.name, "stored_accel_mm_s2": round(toy.accel, 1), "stored_maxspeed_mm_s": round(toy.maxspeed, 1),
 			"px_per_mm": round(px_per_mm, 3) if px_per_mm else None, "moved_threshold_mm": round(seen_mm, 2) if seen_mm else None,
 			"accel_buildup_ms_camera": round(b_seen, 1), "accel_buildup_ms_encoder": round(b_enc, 1)},
 		"camera": cstats,
@@ -582,7 +602,8 @@ def main(argv=None) -> None:
 	p.add_argument("--gain-db", type=float, default=6.0)
 	p.add_argument("--trials", type=int, default=40)
 	p.add_argument("--encoder-trials", type=int, default=20)
-	p.add_argument("--speed", type=float, default=200.0, help="Y velocity mm/s during a trial")
+	p.add_argument("--axis", choices=["y", "x"], default="y", help="gantry axis to move (x = lockstep pair)")
+	p.add_argument("--speed", type=float, default=200.0, help="axis velocity mm/s during a trial")
 	p.add_argument("--move-px", type=float, default=2.0, help="toy centroid shift that counts as 'moved'")
 	p.add_argument("--thr", type=int, default=30, help="|frame - background| threshold")
 	p.add_argument("--marker", action="store_true", help="track a marker on the toy (bright or dark, measured each run) instead of background difference")

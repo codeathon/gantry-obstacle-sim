@@ -5,7 +5,9 @@
 	python3 tools/import_loop_latency.py run.json --out config/loop_latency.json
 
 Each run's .trace.csv (next to its .json) gives how far the toy on the floor lags the
-carriage. Several runs are pooled by taking the median of their medians. Why a separate
+carriage. Several runs are pooled by taking the median of their medians. Motion onset and
+toy lag are kept per axis (Y, X) and merged with what the file already holds, so an X run
+adds to the Y numbers; the top-level values are the slower axis. Why a separate
 step: re-running the test after a toy, tape, camera or USB change should update the sim
 and chase in one command, and the JSON keeps where every number came from.
 """
@@ -72,7 +74,9 @@ def import_run(run_json: Path) -> dict:
 	rep = json.loads(run_json.read_text())
 	med = {k: rep[v]["p50"] for k, v in STAGES.items()}
 	g, s = rep["gantry"], rep["settings"]
-	out = {"median": med, "run": run_json.name, "exposure_ms": s["exposure_us"] / 1e3,
+	# Why: runs before --axis existed reported the Y motor number; those were all Y.
+	axis = g["axis"] if isinstance(g.get("axis"), str) else "Y"
+	out = {"median": med, "run": run_json.name, "axis": axis, "exposure_ms": s["exposure_us"] / 1e3,
 		"frame_interval_ms": rep["camera"]["frame_interval_ms"]["p50"], "marker": rep.get("marker")}
 	trace = run_json.with_suffix(".trace.csv")
 	if trace.exists() and s.get("marker"):
@@ -82,19 +86,39 @@ def import_run(run_json: Path) -> dict:
 	return out
 
 
-def pool(runs: list[dict]) -> dict:
-	m = lambda xs: round(float(np.median([x for x in xs if x is not None])), 2)
+def _med(xs) -> float | None:
+	xs = [x for x in xs if x is not None]
+	return round(float(np.median(xs)), 2) if xs else None
+
+
+def _axis_entry(runs: list[dict]) -> dict:
 	toys = [r["toy"] for r in runs if r.get("toy")]
 	diam = [(r.get("marker") or {}).get("toy_diameter_mm") for r in runs]
+	return {"motion_onset_ms": _med([r["median"]["motion_onset"] for r in runs]),
+		"toy_lag_ms": _med([t["lag_ms"] for t in toys]),
+		"toy_error_p90_mm": _med([t["error_p90_mm"] for t in toys]),
+		"toy_diameter_mm": _med(diam),
+		"source": ", ".join(r["run"] for r in runs)}
+
+
+def pool(runs: list[dict], previous: dict | None = None) -> dict:
+	"""Camera/detect/RTT pooled over these runs; motion and toy per axis, merged with the
+	axes already in the file. Top-level values are the slowest axis (what planning needs)."""
+	per_axis = dict((previous or {}).get("per_axis", {}))
+	for ax in sorted({r["axis"] for r in runs}):
+		per_axis[ax] = _axis_entry([r for r in runs if r["axis"] == ax])
+	worst = lambda k: max((v[k] for v in per_axis.values() if v.get(k) is not None), default=None)
+	median = {k: _med([r["median"][k] for r in runs]) for k in STAGES if k != "motion_onset"}
+	median["motion_onset"] = worst("motion_onset_ms")
 	return {
 		"measured": dt.date.today().isoformat(),
-		"source": ", ".join(r["run"] for r in runs) + " (tools/loop_latency_test.py)",
-		"axis": "Y",
-		"camera": {"exposure_ms": runs[-1]["exposure_ms"], "frame_interval_ms": m([r["frame_interval_ms"] for r in runs])},
-		"median_ms": {k: m([r["median"][k] for r in runs]) for k in STAGES},
-		"toy": {"lag_ms": m([t["lag_ms"] for t in toys]) if toys else 0.0,
-			"error_p90_mm": m([t["error_p90_mm"] for t in toys]) if toys else 0.0,
-			"diameter_mm": m(diam) if any(d is not None for d in diam) else None},
+		"source": "; ".join(f"{ax}: {v['source']}" for ax, v in sorted(per_axis.items())) + " (tools/loop_latency_test.py)",
+		"axis": ",".join(sorted(per_axis)),
+		"camera": {"exposure_ms": runs[-1]["exposure_ms"], "frame_interval_ms": _med([r["frame_interval_ms"] for r in runs])},
+		"median_ms": median,
+		"toy": {"lag_ms": worst("toy_lag_ms") or 0.0, "error_p90_mm": worst("toy_error_p90_mm") or 0.0,
+			"diameter_mm": worst("toy_diameter_mm")},
+		"per_axis": per_axis,
 	}
 
 
@@ -102,11 +126,13 @@ def main(argv=None) -> None:
 	p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 	p.add_argument("runs", nargs="+", type=Path, help="loop_latency_test.py .json outputs")
 	p.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[1] / "config" / "loop_latency.json")
+	p.add_argument("--fresh", action="store_true", help="drop axes already in the file instead of keeping them")
 	a = p.parse_args(argv)
 	runs = [import_run(r) for r in a.runs]
 	for r in runs:
 		print(r["run"], r["median"], r.get("toy"))
-	cfg = pool(runs)
+	prev = json.loads(a.out.read_text()) if a.out.exists() and not a.fresh else None
+	cfg = pool(runs, prev)
 	a.out.write_text(json.dumps(cfg, indent="\t") + "\n")
 	print(f"wrote {a.out}")
 	print(json.dumps(cfg, indent=2))
