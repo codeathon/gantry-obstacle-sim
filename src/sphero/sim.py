@@ -43,7 +43,7 @@ class SimulatedSphero:
 		self._want = (0, 0)
 		self._sent: tuple[int, int] | None = None
 		self._next_send = 0.0
-		self._posted = 0.0
+		self._posted: float | None = None
 		self._pending: deque[tuple[float, float, tuple[int, int]]] = deque()
 		self._active = (0, 0)
 		self.acks: deque[tuple[float, float]] = deque(maxlen=5000)
@@ -91,7 +91,8 @@ class SimulatedSphero:
 		self._send(t)
 		while self._pending and self._pending[0][0] <= t:
 			_, posted, self._active = self._pending.popleft()
-			self.acks.append((posted, t))
+			if posted is not None:
+				self.acks.append((posted, t))
 		self._move(dt)
 		self.history.append((t, self.x, self.y))
 		self.battery = max(0.0, self.battery - dt / 36.0)  # ~1 h per charge
