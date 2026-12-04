@@ -1,0 +1,7 @@
+# Zaber X-MCC on an FTDI USB-serial adapter: answer within 1 ms, not the default 16 ms.
+# Why: at 16 ms every Zaber round trip waits for the timer, and the chase loop's few
+# round trips per camera frame added up to ~100 ms a frame (rig, 4 Dec 2026: 14 fps
+# instead of 169). The setting resets on every reboot and replug; this rule re-applies it.
+# Install:  sudo cp config/udev/99-ftdi-low-latency.rules /etc/udev/rules.d/
+#           sudo udevadm control --reload-rules && sudo udevadm trigger
+ACTION=="add", SUBSYSTEM=="usb-serial", DRIVER=="ftdi_sio", ATTR{latency_timer}="1"

@@ -209,6 +209,7 @@ class ZaberGantry:
 		raise RuntimeError(f"Zaber detect failed: {last_err}") from last_err
 
 	def _connect_port(self, Connection, port: str) -> None:
+		warn_latency_timer(port)
 		conn = Connection.open_serial_port(port)
 		devices = conn.detect_devices()
 		if not devices:
@@ -396,6 +397,36 @@ def _move_kw(units, speed: float, accel: float, cap_mm_s: float) -> dict:
 		kw["acceleration"] = accel
 		kw["acceleration_unit"] = units.ACCELERATION_MILLIMETRES_PER_SECOND_SQUARED
 	return kw
+
+
+def latency_timer_ms(port: str) -> int | None:
+	"""The FTDI latency timer for a /dev/ttyUSBn port, or None where there is none."""
+	from pathlib import Path
+
+	f = Path("/sys/bus/usb-serial/devices") / Path(port).name / "latency_timer"
+	try:
+		return int(f.read_text().strip())
+	except (OSError, ValueError):
+		return None
+
+
+def warn_latency_timer(port: str) -> None:
+	"""Why: at the default 16 ms every round trip waits for the timer; the rig loop ran
+	at 14 fps instead of 169 (4 Dec 2026). The value resets on reboot and replug."""
+	ms = latency_timer_ms(port)
+	if ms is not None and ms > 1:
+		name = _port_name(port)
+		print(f"WARNING: {port} latency_timer is {ms} ms (want 1): Zaber replies are held up to "
+			f"{ms} ms each and the chase loop slows to a crawl. Fix now:\n"
+			f"  echo 1 | sudo tee /sys/bus/usb-serial/devices/{name}/latency_timer\n"
+			"  or for good: sudo cp config/udev/99-ftdi-low-latency.rules /etc/udev/rules.d/ "
+			"&& sudo udevadm control --reload-rules && sudo udevadm trigger")
+
+
+def _port_name(port: str) -> str:
+	from pathlib import Path
+
+	return Path(port).name
 
 
 def split_accel(dvx: float, dvy: float, a_max: float) -> tuple[float, float]:

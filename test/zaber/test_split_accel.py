@@ -15,3 +15,9 @@ def test_single_axis_gets_full_accel_other_axis_floor():
 
 def test_no_change_no_accel():
 	assert split_accel(0.0, 0.0, 4000.0) == (0.0, 0.0)
+
+
+def test_latency_timer_absent_port_is_none():
+	from zaber.client import latency_timer_ms
+
+	assert latency_timer_ms("/dev/ttyNOPE9") is None
