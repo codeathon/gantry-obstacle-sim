@@ -307,7 +307,7 @@ class ZaberGantry:
 			return
 		xa, ya, u = self._x_axis, self._y_axis, self._units
 		io = GantryIo(lambda: _position(xa, u), lambda: _position(ya, u), self._move_vel_hw,
-			lambda exc: self._note("io_error", str(exc)[:80]))
+			lambda exc: self._note("io_error", str(exc)[:80]), _async_ops(xa, ya, u))
 		io.state = (self._x, self._y, 0.0, 0.0, time.monotonic())
 		io.start()
 		self._io = io
@@ -515,6 +515,25 @@ def _axis_move_vel(axis, vel: float, units, accel: float = 0.0) -> None:
 		axis.move_velocity(vel, wait_until_idle=False)
 	except TypeError:
 		axis.move_velocity(vel)
+
+
+def _async_ops(xa, ya, units):
+	"""Coroutine functions for GantryIo's pipelined mode, or None if this zaber_motion (or a
+	test double) has no *_async calls."""
+	if units is None or not all(hasattr(a, n) for a in (xa, ya) for n in ("get_position_async", "move_velocity_async")):
+		return None
+	mm, mm_s, mm_s2 = units.LENGTH_MILLIMETRES, units.VELOCITY_MILLIMETRES_PER_SECOND, \
+		units.ACCELERATION_MILLIMETRES_PER_SECOND_SQUARED
+
+	def send(axis):
+		async def go(v: float, a: float) -> None:
+			if a > 0.0:
+				await axis.move_velocity_async(v, mm_s, a, mm_s2)
+			else:
+				await axis.move_velocity_async(v, mm_s)
+		return go
+
+	return (lambda: xa.get_position_async(mm), lambda: ya.get_position_async(mm), send(xa), send(ya))
 
 
 def _position(axis, units) -> float:

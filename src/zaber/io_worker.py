@@ -9,10 +9,17 @@ the latest cached position and drops in a command, both without touching the por
 
 A newer command replaces an unsent one (only the latest velocity matters). stop() is not
 queued: the gantry sends it directly (zaber_motion is safe to call from two threads).
+
+Pipelined mode (async_ops given): each cycle sends both axis commands and both position
+reads at once with zaber_motion's *_async calls, so a cycle costs about one round trip
+instead of four. Why: the rig recording of 4 Dec 2026 showed a ~200 ms lag from command to
+encoder velocity with sequential calls (two ~37 ms reads + two ~30 ms sends per cycle, the
+newest command waiting up to a whole cycle).
 """
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import threading
 import time
@@ -24,9 +31,11 @@ SWITCH_INTERVAL_S = 0.001
 
 
 class GantryIo(threading.Thread):
-	def __init__(self, read_x, read_y, send_vel, on_error) -> None:
+	def __init__(self, read_x, read_y, send_vel, on_error, async_ops=None) -> None:
 		super().__init__(name="zaber-io", daemon=True)
 		self._read_x, self._read_y, self._send, self._on_error = read_x, read_y, send_vel, on_error
+		# (read_x(), read_y(), send_x(v, a), send_y(v, a)) coroutine functions, or None.
+		self._async = async_ops
 		self._lock = threading.Lock()
 		self._cmd: tuple | None = None
 		self._running = True
@@ -50,6 +59,9 @@ class GantryIo(threading.Thread):
 	def run(self) -> None:
 		if sys.getswitchinterval() > SWITCH_INTERVAL_S:
 			sys.setswitchinterval(SWITCH_INTERVAL_S)
+		if self._async is not None:
+			asyncio.run(self._run_async())
+			return
 		while self._running:
 			try:
 				self._send_pending()
@@ -62,6 +74,25 @@ class GantryIo(threading.Thread):
 			except Exception as exc:  # noqa: BLE001 — keep polling; the loop reads staleness
 				self._on_error(exc)
 				time.sleep(0.05)
+
+	async def _run_async(self) -> None:
+		read_x, read_y, send_x, send_y = self._async
+		while self._running:
+			with self._lock:
+				cmd, self._cmd = self._cmd, None
+			try:
+				t0 = time.perf_counter()
+				jobs = []
+				if cmd is not None:
+					vx, vy, ax, ay = cmd
+					jobs += [send_x(vx, ax), send_y(vy, ay)]
+				jobs += [read_x(), read_y()]
+				out = await asyncio.gather(*jobs)
+				self.rtt_ms = (time.perf_counter() - t0) * 1e3
+				self._store(out[-2], out[-1], time.monotonic())
+			except Exception as exc:  # noqa: BLE001 — keep polling; the loop reads staleness
+				self._on_error(exc)
+				await asyncio.sleep(0.05)
 
 	def _send_pending(self) -> None:
 		with self._lock:

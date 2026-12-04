@@ -266,6 +266,11 @@ class EngagePolicy:
 			return "caught"
 		self._note_approach(s)
 		play_zone = self.safe_gap + c.tease_band_mm
+		# Why stay once yielding: the entry test sits on the lure boundary, and on the rig
+		# (4 Dec 2026) the toy flipped lure <-> yield 62 times in a minute, restarting the
+		# yield clock each time so it never timed out.
+		if self.mode == "yield" and s.t - getattr(self, "_yield_since", s.t) < c.yield_max_s:
+			return "yield"
 		if self.approaches >= self.next_win and s.gap < play_zone + c.lure_beyond_mm:
 			# Why a time limit: a pursuer that trails instead of striking (the Sphero's
 			# follow variant) never takes the win, and the toy yielded for 89% of a run.
