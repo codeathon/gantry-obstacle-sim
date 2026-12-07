@@ -15,6 +15,12 @@ reads at once with zaber_motion's *_async calls, so a cycle costs about one roun
 instead of four. Why: the rig recording of 4 Dec 2026 showed a ~200 ms lag from command to
 encoder velocity with sequential calls (two ~37 ms reads + two ~30 ms sends per cycle, the
 newest command waiting up to a whole cycle).
+
+One-request reads and unawaited sends (async_ops as a dict with "read", "send_x", "send_y"):
+"read" fetches both positions in one controller request, and speed commands are started
+without the pass waiting for their replies (a reply error is still reported through
+on_error). Why: the 98113f6 rig run still took ~34 ms a pass against an 11–13 ms round
+trip — the X-MCC answers one request at a time, so four per pass queued up.
 """
 
 from __future__ import annotations
@@ -76,23 +82,48 @@ class GantryIo(threading.Thread):
 				time.sleep(0.05)
 
 	async def _run_async(self) -> None:
-		read_x, read_y, send_x, send_y = self._async
+		ops = self._async
+		if not isinstance(ops, dict):  # (read_x, read_y, send_x, send_y): both reads per pass
+			rx, ry, sx, sy = ops
+
+			async def read_both():
+				return tuple(await asyncio.gather(rx(), ry()))
+
+			ops = {"read": read_both, "send_x": sx, "send_y": sy}
+		inflight: set = set()
 		while self._running:
-			with self._lock:
-				cmd, self._cmd = self._cmd, None
+			self._start_sends(ops, inflight)
 			try:
 				t0 = time.perf_counter()
-				jobs = []
-				if cmd is not None:
-					vx, vy, ax, ay = cmd
-					jobs += [send_x(vx, ax), send_y(vy, ay)]
-				jobs += [read_x(), read_y()]
-				out = await asyncio.gather(*jobs)
+				x, y = await ops["read"]()
 				self.rtt_ms = (time.perf_counter() - t0) * 1e3
-				self._store(out[-2], out[-1], time.monotonic())
+				self._store(x, y, time.monotonic())
 			except Exception as exc:  # noqa: BLE001 — keep polling; the loop reads staleness
 				self._on_error(exc)
 				await asyncio.sleep(0.05)
+		if inflight:
+			await asyncio.gather(*inflight, return_exceptions=True)
+
+	def _start_sends(self, ops: dict, inflight: set) -> None:
+		"""Start the newest command's two axis sends without waiting for their replies.
+		Why one at a time: a command waits while the previous one is still in flight, so
+		sends never pile up; a newer command replaces it meanwhile (only the latest counts)."""
+		if inflight:
+			return
+		with self._lock:
+			cmd, self._cmd = self._cmd, None
+		if cmd is None:
+			return
+		vx, vy, ax, ay = cmd
+		for coro in (ops["send_x"](vx, ax), ops["send_y"](vy, ay)):
+			task = asyncio.ensure_future(coro)
+			inflight.add(task)
+			task.add_done_callback(self._sent)
+			task.add_done_callback(inflight.discard)
+
+	def _sent(self, task) -> None:
+		if not task.cancelled() and task.exception() is not None:
+			self._on_error(task.exception())
 
 	def _send_pending(self) -> None:
 		with self._lock:

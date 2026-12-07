@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 from collections import deque
@@ -302,12 +303,17 @@ class ZaberGantry:
 		self._io.state = (x, y, 0.0, 0.0, time.monotonic())
 		self._x, self._y, self._vx, self._vy = x, y, 0.0, 0.0
 
+	def _note_loud(self, kind: str, detail: str) -> None:
+		"""Note it and print it: which way positions are read matters for latency."""
+		self._note(kind, detail)
+		print(f"zaber: {kind} ({detail})")
+
 	def _start_io(self) -> None:
 		if not self.settings.io_thread or self._io is not None or self._conn is None:
 			return
 		xa, ya, u = self._x_axis, self._y_axis, self._units
 		io = GantryIo(lambda: _position(xa, u), lambda: _position(ya, u), self._move_vel_hw,
-			lambda exc: self._note("io_error", str(exc)[:80]), _async_ops(xa, ya, u))
+			lambda exc: self._note("io_error", str(exc)[:80]), _async_ops(xa, ya, u, self._note_loud))
 		io.state = (self._x, self._y, 0.0, 0.0, time.monotonic())
 		io.start()
 		self._io = io
@@ -517,9 +523,10 @@ def _axis_move_vel(axis, vel: float, units, accel: float = 0.0) -> None:
 		axis.move_velocity(vel)
 
 
-def _async_ops(xa, ya, units):
+def _async_ops(xa, ya, units, note=None):
 	"""Coroutine functions for GantryIo's pipelined mode, or None if this zaber_motion (or a
-	test double) has no *_async calls."""
+	test double) has no *_async calls. Reads both positions with one controller request when
+	that is possible and agrees with the per-axis reads (_one_request_read)."""
 	if units is None or not all(hasattr(a, n) for a in (xa, ya) for n in ("get_position_async", "move_velocity_async")):
 		return None
 	mm, mm_s, mm_s2 = units.LENGTH_MILLIMETRES, units.VELOCITY_MILLIMETRES_PER_SECOND, \
@@ -533,7 +540,64 @@ def _async_ops(xa, ya, units):
 				await axis.move_velocity_async(v, mm_s)
 		return go
 
-	return (lambda: xa.get_position_async(mm), lambda: ya.get_position_async(mm), send(xa), send(ya))
+	read = _one_request_read(xa, ya, units, note)
+	if read is None:
+		async def read():
+			return tuple(await asyncio.gather(xa.get_position_async(mm), ya.get_position_async(mm)))
+	return {"read": read, "send_x": send(xa), "send_y": send(ya)}
+
+
+ONE_REQUEST_TOL_MM = 0.5
+
+
+def _one_request_read(xa, ya, units, note=None):
+	"""A coroutine function returning (x, y) mm from ONE 'get pos' to the whole controller,
+	or None to fall back to one request per axis.
+
+	Why: the X-MCC answers requests one at a time, so two position reads per pass cost two
+	round trips (rig, 4 Dec 2026: ~34 ms a pass). The controller reports every axis's
+	position in a single reply. Checked once against the per-axis reads before use, because
+	the X axis is a lockstep pair and the native-unit scale comes from the axis settings.
+	"""
+	try:
+		dev = getattr(xa, "device", None)
+		get_all = getattr(getattr(dev, "settings", None), "get_from_all_axes_async", None)
+		get_all_sync = getattr(getattr(dev, "settings", None), "get_from_all_axes", None)
+		ydev = getattr(ya, "device", None)
+		# Why compare addresses: zaber_motion hands out a new Device object on each access.
+		if dev is None or get_all is None or get_all_sync is None or ydev is None \
+				or getattr(ydev, "device_address", None) != getattr(dev, "device_address", None):
+			return None
+		xn, yn = _primary_axis_number(xa), int(ya.axis_number)
+		mm = units.LENGTH_MILLIMETRES
+		sx = _settings_axis(xa).settings.convert_from_native_units("pos", 1.0e6, mm) / 1.0e6
+		sy = ya.settings.convert_from_native_units("pos", 1.0e6, mm) / 1.0e6
+		raw = get_all_sync("pos")
+		x1, y1 = float(raw[xn - 1]) * sx, float(raw[yn - 1]) * sy
+		x0, y0 = float(xa.get_position(mm)), float(ya.get_position(mm))
+		if abs(x1 - x0) > ONE_REQUEST_TOL_MM or abs(y1 - y0) > ONE_REQUEST_TOL_MM:
+			if note:
+				note("one_request_read_off", f"x {x1:.2f}/{x0:.2f} y {y1:.2f}/{y0:.2f} mm")
+			return None
+	except Exception as exc:  # noqa: BLE001 — any doubt: keep the per-axis reads
+		if note:
+			note("one_request_read_unavailable", str(exc)[:80])
+		return None
+
+	async def read():
+		vals = await get_all("pos")
+		return float(vals[xn - 1]) * sx, float(vals[yn - 1]) * sy
+
+	if note:
+		note("one_request_read", f"axes {xn},{yn}")
+	return read
+
+
+def _primary_axis_number(axis) -> int:
+	get_nums = getattr(axis, "get_axis_numbers", None)
+	if callable(get_nums):
+		return int(get_nums()[0])
+	return int(axis.axis_number)
 
 
 def _position(axis, units) -> float:
