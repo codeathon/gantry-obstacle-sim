@@ -14,6 +14,8 @@ def configure_instant_camera(cam: object, s: CameraSettings) -> None:
 	_apply_geometry(cam, s)
 	_apply_exposure_gain(cam, s)
 	_apply_throughput(cam, s)
+	# Why before the frame rate: the readout time bounds the highest rate the camera accepts.
+	_set(cam, "SensorReadoutMode", s.sensor_readout_mode)
 	_set(cam, "AcquisitionFrameRateEnable", s.frame_rate_enable)
 	if s.frame_rate_enable:
 		_set(cam, "AcquisitionFrameRate", s.frame_rate_fps)

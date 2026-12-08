@@ -1,5 +1,5 @@
 {
-	"_comment": "Copied from pylon-track src/camera/camera_config.json. Ace a2A1920-160umPRO GenICam nodes; hunt FOV is width×height×GSD.",
+	"_comment": "Copied from pylon-track src/camera/camera_config.json. Ace a2A1920-160umPRO GenICam nodes; hunt FOV is width\u00d7height\u00d7GSD.",
 	"pixel_format": "Mono8",
 	"width": 1920,
 	"height": 1200,
@@ -22,5 +22,6 @@
 	"binning_selector": "Sensor",
 	"scaling_horizontal": 1.0,
 	"reverse_x": false,
-	"reverse_y": false
+	"reverse_y": false,
+	"sensor_readout_mode": "Fast"
 }

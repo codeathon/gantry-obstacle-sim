@@ -75,6 +75,7 @@ def camera_settings_from_dict(raw: dict) -> CameraSettings:
 		scaling_horizontal=float(raw.get("scaling_horizontal", 1.0)),
 		reverse_x=bool(raw.get("reverse_x", False)),
 		reverse_y=bool(raw.get("reverse_y", False)),
+		sensor_readout_mode=str(raw.get("sensor_readout_mode", "Fast")),
 	)
 
 

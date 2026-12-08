@@ -40,3 +40,38 @@ def test_fit_recovers_aim_handedness_and_speed() -> None:
 		assert abs(cal.units_for(got) - 150) <= 2
 		# camera course → Sphero heading → camera course round trip
 		assert abs(cal.heading_to_course(cal.course_to_heading(40.0)) - 40.0) < 1e-6
+
+
+def test_speed_table_drops_levels_slower_than_a_lower_one() -> None:
+	from sphero.calibration import _rising
+
+	assert _rising([(30, 49.0), (60, 152.0), (100, 341.0), (150, 474.0), (200, 410.0)]) == [
+		(30, 49.0), (60, 152.0), (100, 341.0), (150, 474.0)]
+
+
+def test_commander_learns_the_heading_trim_from_the_camera() -> None:
+	import math
+
+	from sphero.calibration import Calibration
+	from sphero.command import Commander
+
+	class D:
+		def roll(self, h, u): self.h = h
+		def stop(self): pass
+
+	cal = Calibration("x", "Sphero Mini", 0.0, 1, [(30, 50.0), (150, 500.0)], 500.0, 500.0, 0.3, 0.0)
+	c = Commander(D(), cal)
+	off = 12.0  # the ball really runs 12° clockwise of what is sent
+	t, course = 0.0, 90.0
+	c.drive(t, course, 300.0)
+	for k in range(3000):
+		t = k * 0.006
+		if k % 50 == 0:
+			c.drive(t, course + (k % 100) * 0.0, 300.0)
+		sent = c._sends[-1][1]
+		a = math.radians(sent + off)
+		c.observe(t, 300 * math.cos(a), 300 * math.sin(a), 0.35)
+	assert abs(c.trim_deg - off) < 1.0
+	# And the trim is applied: the heading sent is the course minus the trim.
+	c.drive(t + 1.0, 0.0, 300.0)
+	assert abs(((c.last.heading - (-c.trim_deg)) + 180) % 360 - 180) < 0.5

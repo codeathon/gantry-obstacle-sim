@@ -151,7 +151,7 @@ def fit_calibration(legs: list[Leg], sphero: str, model: str) -> Calibration:
 	table = {}
 	for _, u, st in stats:
 		table.setdefault(u, []).append(st.speed_mm_s)
-	speed_table = sorted((u, _median(v)) for u, v in table.items())
+	speed_table = _rising(sorted((u, _median(v)) for u, v in table.items()))
 	accels = [st.accel_mm_s2 for _, _, st in stats if st.accel_mm_s2]
 	onsets = [st.onset_s for _, _, st in stats if st.onset_s is not None]
 	return Calibration(
@@ -161,6 +161,17 @@ def fit_calibration(legs: list[Leg], sphero: str, model: str) -> Calibration:
 		response_s=_median(onsets) if onsets else None, residual_deg=res,
 		measured=time.strftime("%Y-%m-%d %H:%M:%S"),
 	)
+
+
+def _rising(table: list[tuple[int, float]]) -> list[tuple[int, float]]:
+	"""Drop levels slower than a lower level. Why: the fastest square runs out of floor
+	before the ball reaches its speed (rig, 8 Dec 2026: 150 units 474 mm/s, 200 units 409),
+	and a falling table makes units_for() pick the wrong level above ~400 mm/s."""
+	out: list[tuple[int, float]] = []
+	for u, v in table:
+		if not out or v > out[-1][1]:
+			out.append((u, v))
+	return out
 
 
 def calibration_problems(cal: Calibration, full: bool) -> list[str]:

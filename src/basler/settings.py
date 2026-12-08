@@ -31,3 +31,7 @@ class CameraSettings:
 	scaling_horizontal: float = 1.0
 	reverse_x: bool = False
 	reverse_y: bool = False
+	# Why Fast: on the rig's acA1300-200um the Normal readout takes 5.9 ms, which caps it at
+	# 169 fps whatever frame rate is asked (8 Dec 2026, camera link line). Cameras without
+	# the node ignore it.
+	sensor_readout_mode: str = "Fast"

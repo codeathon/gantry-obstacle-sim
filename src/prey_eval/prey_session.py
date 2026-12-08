@@ -217,6 +217,8 @@ class PreySession:
 		held = self._held(tk)
 		if tk.new_frame:
 			self._contact_step(tk, held)
+			if tk.me is not None and self.p.drive:
+				self.cmd.observe(tk.t, *_vel(self._ball_hist), self.p.lag_s)
 		passive = not self.p.drive or self.contact.current is not None
 		if not passive and tk.me is not None and self._ferret_gap(tk.me) > 300.0 and self.stuck.update(tk.t, tk.me, self._cmd_mm_s):
 			self._stalled(tk)
@@ -407,6 +409,8 @@ class PreySession:
 
 		m = ball_test_metrics(self.res.rows, self.test)
 		m["route"] = self.test["route"]
+		cmd = getattr(self, "cmd", None)
+		m["heading_trim_deg"] = round(cmd.trim_deg, 2) if cmd is not None else None
 		self.res.meta["ball_test"] = m
 		frame = self.rig.tap.last
 		if self.p.out_dir is None or frame is None or frame.pixels is None:
@@ -447,7 +451,11 @@ class PreySession:
 			self.res.meta_video = self.video.close()
 		p = self.policy
 		span = (self.res.rows[-1]["t_s"] - self.res.rows[0]["t_s"]) if len(self.res.rows) > 1 else 0.0
-		self.res.meta = {"contacts": self.contact.summary(span) if self.contact else None, "seconds": self.p.seconds,
+		cmd = getattr(self, "cmd", None)
+		if cmd is not None and cmd.trim_samples:
+			self.event("session", "heading_trim", trim_deg=round(cmd.trim_deg, 2), samples=cmd.trim_samples)
+		self.res.meta = {"heading_trim_deg": round(cmd.trim_deg, 2) if cmd is not None else None,
+			"contacts": self.contact.summary(span) if self.contact else None, "seconds": self.p.seconds,
 			"lag_s": self.p.lag_s, "drive": self.p.drive, "video": getattr(self.res, "meta_video", None)}
 		if getattr(self, "test", None):
 			self._ball_test_results()

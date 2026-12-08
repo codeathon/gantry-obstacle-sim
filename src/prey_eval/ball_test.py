@@ -130,6 +130,7 @@ class BallTest:
 			if tk.me is None:
 				s._stop(tk.t)
 				continue
+			s.cmd.observe(tk.t, *_vel_of(s), lag)
 			along, L, _ = _proj(tk.me, a, b)
 			left = math.hypot(b[0] - tk.me[0], b[1] - tk.me[1])
 			if left < ARRIVE_MM or along >= L - 1.0:

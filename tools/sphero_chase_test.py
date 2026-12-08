@@ -252,6 +252,8 @@ def _print_ball_test(b: dict) -> None:
 			f"{l['stop_time_s'] if l['stop_time_s'] is not None else '-':>11}  {l['result']}")
 	if b.get("map"):
 		print(f"  map: {b['map']}")
+	if b.get("heading_trim_deg") is not None:
+		print(f"  heading trim learned from the camera: {b['heading_trim_deg']:+.1f}° (calibrated aim was off by this)")
 
 
 def _write_profile(prof, path: Path) -> None:
