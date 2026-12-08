@@ -54,6 +54,11 @@ class Calibration:
 	response_s: float | None  # roll posted → camera sees it move (median)
 	residual_deg: float
 	measured: str = ""
+	# Learned on camera by sphero.command.Commander while driving, kept between runs. Why:
+	# the square's aim fit came out ~20° off on every rig run (8 Dec 2026: +21.5°, +18.5°),
+	# so the error is the method's, not the connect's; starting from it, a run steers right
+	# from its first move instead of after a second or more of straight rolling.
+	heading_trim_deg: float = 0.0
 
 	def course_to_heading(self, course_deg: float) -> float:
 		return (self.handedness * (course_deg - self.heading_zero_deg)) % 360.0
@@ -80,6 +85,7 @@ class Calibration:
 		d = asdict(self)
 		d.update(heading_zero_deg=other.heading_zero_deg, handedness=other.handedness,
 			residual_deg=other.residual_deg, measured=other.measured)
+		# Why keep the stored trim: the new fit carries the same bias the trim corrects.
 		return Calibration(**d)
 
 

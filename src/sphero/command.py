@@ -40,7 +40,7 @@ class Commander:
 		self.min_turn, self.min_units = min_turn_deg, min_units
 		self.last: Sent | None = None
 		self.sent = 0
-		self.trim_deg = 0.0
+		self.trim_deg = float(getattr(cal, "heading_trim_deg", 0.0) or 0.0)
 		self.trim_samples = 0
 		# Measured / commanded speed. Why: the calibration square times legs too short to
 		# reach full speed, so its table reads low and the ball ran 10–20% fast (rig, 8 Dec).

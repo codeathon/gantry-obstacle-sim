@@ -75,3 +75,24 @@ def test_commander_learns_the_heading_trim_from_the_camera() -> None:
 	# And the trim is applied: the heading sent is the course minus the trim.
 	c.drive(t + 1.0, 0.0, 300.0)
 	assert abs(((c.last.heading - (-c.trim_deg)) + 180) % 360 - 180) < 0.5
+
+
+def test_stored_heading_trim_starts_the_commander_and_survives_a_reload(tmp_path) -> None:
+	from dataclasses import replace
+
+	from sphero.calibration import Calibration, load_calibration, save_calibration
+	from sphero.command import Commander
+
+	cal = Calibration("SM-1", "Sphero Mini", 10.0, 1, [(30, 50.0), (150, 500.0)], 500.0, 500.0, 0.3, 5.0)
+	p = tmp_path / "cal.json"
+	save_calibration(replace(cal, heading_trim_deg=18.5), p)
+	back = load_calibration("SM-1", p)
+	assert back.heading_trim_deg == 18.5
+	assert Commander(object(), back).trim_deg == 18.5
+	# Older files without the field still load (trim 0).
+	import json
+
+	d = json.loads(p.read_text())
+	del d["by_name"]["SM-1"]["heading_trim_deg"]
+	p.write_text(json.dumps(d))
+	assert load_calibration("SM-1", p).heading_trim_deg == 0.0

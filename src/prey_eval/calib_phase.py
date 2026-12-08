@@ -49,6 +49,9 @@ class CalibrationPhase:
 				"against a wall or the camera lost it. Put it near the middle, clear of the toy, and run "
 				"again with --calibrate.")
 		s.cal = fit if full else stored.with_heading(fit)
+		if full and stored is not None:
+			# Why: a fresh fit has the same aim bias; keep the trim learned for it.
+			s.cal = dataclasses.replace(s.cal, heading_trim_deg=stored.heading_trim_deg)
 		if full:
 			save_calibration(fit, o.cal_path)
 		self._apply(fit, stored, full)

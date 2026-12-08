@@ -42,6 +42,7 @@ MAX_BALL_MM_S = 1500.0  # faster than any Sphero rolls (Mini 1 m/s spec)
 HIDDEN_HOLD_S = 5.0  # after the ball vanishes, look for it only near where it was this long
 VEL_WINDOW_S = 0.1
 SYNC_FLASHES = 3
+TRIM_KEEP_SAMPLES = 400  # ~2 s of straight rolling at 200 fps
 NO_LIFT_SPOTS, NO_LIFT_UNITS, NO_LIFT_HOP_S = 7, 70, 0.5
 
 
@@ -404,6 +405,21 @@ class PreySession:
 		if r.sim_ferret is not None:
 			row["ferret_true_x"], row["ferret_true_y"] = r.sim_ferret.x, r.sim_ferret.y
 
+	def _keep_trim(self, cmd) -> None:
+		"""Store the learned heading trim with the Sphero's calibration for the next run.
+		Only after enough straight rolling (TRIM_KEEP_SAMPLES frames) to trust it."""
+		import dataclasses
+
+		from sphero.calibration import load_calibration, save_calibration
+
+		if cmd.trim_samples < TRIM_KEEP_SAMPLES or self.cal is None:
+			return
+		stored = load_calibration(self.rig.sphero.name, self.o.cal_path)
+		if stored is None:
+			return
+		save_calibration(dataclasses.replace(stored, heading_trim_deg=round(cmd.trim_deg, 2)), self.o.cal_path)
+		self.event("session", "heading_trim_saved", trim_deg=round(cmd.trim_deg, 2))
+
 	def _ball_test_results(self) -> None:
 		from prey_eval.ball_test import ARRIVE_MM, ball_test_metrics, save_map
 
@@ -457,6 +473,7 @@ class PreySession:
 		cmd = getattr(self, "cmd", None)
 		if cmd is not None and cmd.trim_samples:
 			self.event("session", "heading_trim", trim_deg=round(cmd.trim_deg, 2), samples=cmd.trim_samples)
+			self._keep_trim(cmd)
 		self.res.meta = {"heading_trim_deg": round(cmd.trim_deg, 2) if cmd is not None else None,
 			"contacts": self.contact.summary(span) if self.contact else None, "seconds": self.p.seconds,
 			"lag_s": self.p.lag_s, "drive": self.p.drive, "video": getattr(self.res, "meta_video", None)}
