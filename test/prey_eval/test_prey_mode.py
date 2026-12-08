@@ -150,3 +150,28 @@ def test_prey_dry_run_end_to_end(tmp_path) -> None:
 	assert (run_dir / "recording.csv").exists() and json.loads((run_dir / "summary.json").read_text())["zones"]
 	assert m["catches"]["bumps"] == 0
 	assert m["ferret_seen_share"] > 0.9
+
+
+def test_scene_tracker_splits_dark_ferret_and_bright_ball_by_brightness() -> None:
+	"""Rig case (8 Dec 2026 video): sable ferret, white ball. Once learned, a ball against the
+	ferret's nose is still found instead of being taken as held."""
+	pytest.importorskip("cv2")
+	import numpy as np
+
+	from characterize.synthetic import _ellipse
+	from prey_eval.ball_tracker import SIGN_FRAMES, SceneTracker
+
+	def scene(ball):
+		img = np.full((300, 400), 140, np.uint8)
+		_ellipse(img, 100, 150, 75.0, 20.0, 0.0, 40)
+		_ellipse(img, ball[0], ball[1], 10.5, 10.5, 0.0, 250)
+		return img
+
+	tr = SceneTracker(lambda x, y: (x, y), lambda x, y: (x, y), 1.0, 21.0)
+	tr.learn(_img_frame(np.full((300, 400), 140, np.uint8), 0.0))
+	tr.find_ferret = True
+	for k in range(SIGN_FRAMES + 2):
+		tr.update_scene(_img_frame(scene((300, 150)), 0.01 * (k + 1)))
+	assert tr.split == -1
+	ball, fer = tr.update_scene(_img_frame(scene((185, 150)), 1.0))
+	assert ball == pytest.approx((185, 150), abs=3) and fer is not None

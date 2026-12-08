@@ -17,7 +17,8 @@ from basler.types import CameraFrame
 
 
 ANIMAL_CORE_MM = 60.0  # a blob reaching this close to the ferret's centroid is the ferret
-ANIMAL_FALLBACK_MM = 180.0  # no OpenCV: clear a disc this big instead (half a ferret + margin)
+ANIMAL_FALLBACK_MM = 180.0
+SIGN_FRAMES = 30  # frames of each before the ferret/ball sign split is decided  # no OpenCV: clear a disc this big instead (half a ferret + margin)
 
 
 class FrameTap:
@@ -186,8 +187,8 @@ class BallTracker:
 		"""Still inside hold_prior_s of the last sighting (only when hold_prior_s is set)."""
 		return self.hold_prior_s is not None and self.prior is not None and now - self._prior_t < self.hold_prior_s
 
-	def _pick(self, blobs, now: float = 0.0):
-		ok = [b for b in blobs if 0.3 * self.area <= b[2] <= 3.5 * self.area]
+	def _pick(self, blobs, now: float = 0.0, scale: float = 1.0):
+		ok = [b for b in blobs if 0.3 * scale * self.area <= b[2] <= 3.5 * self.area]
 		if not ok:
 			return None
 		if self.prior is not None:
@@ -278,6 +279,8 @@ class SceneTracker(BallTracker):
 	"""
 
 	def __init__(self, *a, ferret_min_mm2: float = 2500.0, ferret_gate_mm: float = 300.0, **kw) -> None:
+		import numpy as np
+
 		super().__init__(*a, **kw)
 		self.ferret_min_px = ferret_min_mm2 / (self.gsd * self.gsd)
 		self.ferret_gate_px = ferret_gate_mm / self.gsd
@@ -287,6 +290,11 @@ class SceneTracker(BallTracker):
 		self.near_px: tuple[float, float] | None = None  # also accept the ball near here (held: the ferret)
 		self.find_ferret = False  # Why: off until the ferret is in (an arm placing the ball is not it)
 		self.ferret_prior: tuple[float, float] | None = None
+		# Sign split: None until learned; then the ferret's sign (−1 darker than the floor).
+		self.split: int | None = None
+		self.ball_share = 1.0  # share of the ball's disc of the opposite sign
+		self._fsign = np.zeros(3)  # Σ brighter share, Σ darker share, frames
+		self._bsign = np.zeros(3)
 
 	def near_ferret(self, on: bool) -> None:
 		"""While the ferret holds the ball, also look for it next to the ferret."""
@@ -300,12 +308,22 @@ class SceneTracker(BallTracker):
 		if self.bg is None:
 			self.bg = img
 			return None, None
-		mask = np.abs(img - self.bg) > self.thresh
-		self._animal = self._ferret_body(mask) if self.find_ferret else None
-		if self._animal is not None:
-			mask[self._animal] = False
+		diff = img - self.bg
+		s = self.split
+		if s is not None and self.find_ferret:
+			# Why: a dark ferret nosing a bright ball is one blob in |diff|, so the ball was
+			# 'held' whenever the animal sniffed it (rig video, 8 Dec 2026: 42% of frames);
+			# by sign they stay apart: the ferret is the darker pixels, the ball the brighter.
+			self._animal = self._ferret_body(s * diff > self.thresh)
+			mask, scale = -s * diff > self.thresh, self.ball_share
+		else:
+			mask, scale = np.abs(diff) > self.thresh, 1.0
+			self._animal = self._ferret_body(mask) if self.find_ferret else None
+			if self._animal is not None:
+				mask[self._animal] = False
 		now = frame.host_time_ns * 1e-9
-		hit = self._pick(_blobs(mask), now)
+		hit = self._pick(_blobs(mask), now, scale)
+		self._learn_sign(diff, hit)
 		self._learn_around(img, hit)
 		if hit is not None:
 			self._prior_t = now
@@ -314,6 +332,36 @@ class SceneTracker(BallTracker):
 		ball = self.px_to_mm(hit[0] * self.step, hit[1] * self.step) if hit else None
 		f = self.ferret_prior
 		return ball, (self.px_to_mm(f[0] * self.step, f[1] * self.step) if f and self._animal is not None else None)
+
+	def _learn_sign(self, diff, hit) -> None:
+		"""Count which way the ferret and the ball differ from the floor; once the ferret is
+		one way (≥ 95% of its changed pixels) and enough of the ball the other (≥ 20% of its
+		disc), split by sign."""
+		import numpy as np
+
+		t = self.thresh
+		if self._animal is not None and self.split is None:
+			d = diff[self._animal]
+			self._fsign += np.array([np.mean(d > t), np.mean(d < -t), 1.0])
+		if hit is not None and (self.ferret_prior is None or math.hypot(hit[0] - self.ferret_prior[0], hit[1] - self.ferret_prior[1]) > 3 * self.r_px):
+			disc = np.zeros(diff.shape, bool)
+			_clear_disc(disc, hit[0], hit[1], self.r_px, value=True)
+			d = diff[disc]
+			self._bsign += np.array([np.mean(d > t), np.mean(d < -t), 1.0])
+		self._decide_split()
+
+	def _decide_split(self) -> None:
+		f, b = self._fsign, self._bsign
+		if self.split is not None or f[2] < SIGN_FRAMES or b[2] < SIGN_FRAMES:
+			return
+		# Why of the changed pixels: the ferret's body includes the dilation rim, which is
+		# neither (86% darker + 1% brighter on the rig's sable ferret).
+		fd = f[1] / max(f[0] + f[1], 1e-9)
+		bb, bd = b[0] / b[2], b[1] / b[2]
+		if fd >= 0.95 and bb >= 0.2:
+			self.split, self.ball_share = -1, bb
+		elif fd <= 0.05 and bd >= 0.2:
+			self.split, self.ball_share = 1, bd
 
 	def _ferret_body(self, mask):
 		import cv2
