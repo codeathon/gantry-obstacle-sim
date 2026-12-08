@@ -13,6 +13,7 @@ def configure_instant_camera(cam: object, s: CameraSettings) -> None:
 	_set(cam, "PixelFormat", "Mono8", required=True)
 	_apply_geometry(cam, s)
 	_apply_exposure_gain(cam, s)
+	_apply_throughput(cam, s)
 	_set(cam, "AcquisitionFrameRateEnable", s.frame_rate_enable)
 	if s.frame_rate_enable:
 		_set(cam, "AcquisitionFrameRate", s.frame_rate_fps)
@@ -55,7 +56,9 @@ def _apply_exposure_gain(cam: object, s: CameraSettings) -> None:
 
 
 def _apply_throughput(cam: object, s: CameraSettings) -> None:
-	# Why: DeviceLinkThroughputLimit is ace 2 USB3; classic Ace may omit it.
+	# Why: DeviceLinkThroughputLimit is ace 2 USB3; classic Ace may omit it. Set before the
+	# frame rate as well as after: with the limit on, AcquisitionFrameRate is capped
+	# (acA1300-200um: 169 fps at 1280×1024, 8 Dec 2026).
 	_set(cam, "DeviceLinkThroughputLimitMode", s.device_link_throughput_limit)
 	if s.device_link_throughput_limit == "On":
 		_set(

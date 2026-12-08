@@ -65,7 +65,11 @@ def find_sphero(name: str | None, timeout_s: float):
 			return cls(dev, BleakAdapter)
 	if name:
 		# Why: spherov2's own exact-name scan, which found the rig's Mini as 'SM-6399'.
-		return scanner.find_toy(toy_name=name, timeout=timeout_s)
+		try:
+			return scanner.find_toy(toy_name=name, timeout=timeout_s)
+		except Exception as exc:  # noqa: BLE001 — spherov2's ToyNotFoundError says nothing useful
+			raise RuntimeError(f"Sphero {name} not found over Bluetooth. Wake it (a few seconds on the charger, or "
+				"shake it), check `--list` shows it, `bluetoothctl power on`, and that no phone app holds it.") from exc
 	raise RuntimeError("no Sphero found (charged, awake, BLE on?)")
 
 

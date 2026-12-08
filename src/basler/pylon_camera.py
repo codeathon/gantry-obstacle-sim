@@ -67,6 +67,8 @@ class PylonAceCamera:
 		self._fov = _fov_after_configure(self._require(), self.model, ground)
 		self.resulting_fps = _resulting_fps(self._require())
 		_report_fps(self.settings, self.resulting_fps)
+		if self.resulting_fps and self.settings.frame_rate_enable and self.resulting_fps < self.settings.frame_rate_fps - 1.0:
+			print("camera link: " + ", ".join(f"{k}={v}" for k, v in _link_info(self._require()).items()), file=sys.stderr)
 
 	def start_grabbing(self) -> None:
 		# Why: LatestImageOnly drops stale USB frames, like pylon-track.
@@ -167,6 +169,25 @@ def _resulting_fps(cam: object) -> float | None:
 		except Exception:  # noqa: BLE001 — node names differ between ace generations
 			continue
 	return None
+
+
+LINK_NODES = ("DeviceLinkSpeed", "DeviceLinkThroughputLimitMode", "DeviceLinkThroughputLimit",
+	"DeviceLinkCurrentThroughput", "SensorReadoutTime", "SensorReadoutMode", "ExposureTime", "ExposureOverlapTimeMax",
+	"AcquisitionFrameRate", "ResultingFrameRate", "DeviceSFNCVersionMajor")
+
+
+def _link_info(cam: object) -> dict:
+	"""What can hold the frame rate down: USB link speed and throughput limit, sensor
+	readout time and mode, exposure. Why printed: 169 fps on the rig (8 Dec 2026) with 200
+	asked and a 2 ms exposure is ~222 MB/s, a link limit, not the sensor."""
+	out = {}
+	for name in LINK_NODES:
+		try:
+			node = getattr(cam, name)
+			out[name] = node.GetValue() if hasattr(node, "GetValue") else node
+		except Exception:  # noqa: BLE001 — not every ace has every node
+			continue
+	return out
 
 
 def _report_fps(s, got: float | None) -> None:
