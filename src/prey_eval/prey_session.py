@@ -53,6 +53,8 @@ class PreyOptions:
 	overrides: dict = field(default_factory=dict)
 	held_abort_s: float = 120.0  # Why long: a ferret may carry the ball off and keep it
 	drive: bool = True  # False (--prey-still): the ball is never driven; tracked and scored only
+	ball_test: bool = False  # --ball-test: no ferret; the ball drives a planned route (prey_eval.ball_test)
+	out_dir: object | None = None  # run folder (the ball test's map image goes here)
 	video_path: object | None = None  # --save-video: MP4 of the trial with the tracking drawn on
 
 
@@ -71,6 +73,7 @@ class PreySession:
 		self.contact: ContactTracker | None = None
 		self.video: VideoSaver | None = None
 		self._stopped = True  # last drive command was a stop
+		self.video_note, self.video_lines, self.video_trail = "", None, None
 
 	def run(self) -> SessionResult:
 		try:
@@ -78,6 +81,9 @@ class PreySession:
 			self._warmup()
 			if self.p.drive:
 				CalibrationPhase(self).run()
+			if self.p.ball_test:
+				self._ball_test()
+				return self.res
 			self._ferret_in()
 			if self.p.drive:
 				self._tune_policy()
@@ -176,6 +182,19 @@ class PreySession:
 		self.event("session", "trial_end")
 		self.rig.sphero.set_led(0, 255, 0)  # Why: green = trial over, visible on any video
 		self.run_for(0.6, lambda tk: self._record(tk, None, None) if tk.new_frame else None)
+
+	def _ball_test(self) -> None:
+		from prey_eval.ball_test import BallTest
+
+		self.cmd = Commander(self.rig.sphero, self.cal)
+		self.lost = LostHandler(self.cmd, self.walls, abort_s=self.o.lost_abort_s)
+		self._cmd_mm_s, self._course = 0.0, 0.0
+		self._start_video()
+		self._sync_flash()
+		self.event("session", "trial_start", ball_test=True)
+		self.test = BallTest(self).run()
+		self.event("session", "trial_end")
+		self.rig.sphero.set_led(0, 255, 0)
 
 	def _sync_flash(self) -> None:
 		"""Three blue flashes (0.3 s on, 0.3 s off) to line other cameras up with t_s; each
@@ -318,16 +337,18 @@ class PreySession:
 
 	def _video_frame(self, t: float, frame) -> None:
 		if self.video is None:
-			self.video = VideoSaver(self.p.video_path, float(self.rig.meta.get("fps") or 169.0), frame.width_px, frame.height_px)
+			fps = self.rig.meta.get("camera_fps_reported") or self.rig.meta.get("fps") or 200.0
+			self.video = VideoSaver(self.p.video_path, float(fps), frame.width_px, frame.height_px)
 			if self.video.error:
 				print("WARNING: " + self.video.error)
 		mm2px = self.rig.pipeline.mm_to_px
 		f, ep = self._ferret, self.contact.current if self.contact else None
-		label = f"t {t - self.t0:7.2f} s"
+		label = f"t {t - self.t0:7.2f} s" + self.video_note
 		if ep is not None:
 			label += f"  CONTACT ({ep.kind})" + ("  held" if self.held_since is not None else "")
 		self.video.put(frame.pixels, frame.width_px, frame.height_px, mm2px(*self.ball_now) if self.ball_now else None,
-			mm2px(f.x_mm, f.y_mm) if f else None, label, (0, 0, 255) if ep is not None else (0, 255, 255))
+			mm2px(f.x_mm, f.y_mm) if f else None, label, (0, 0, 255) if ep is not None else (0, 255, 255),
+			self.video_lines, [p for _, p in self.video_trail] if self.video_trail else None)
 
 	def _ball_state(self) -> tuple[float, float, float, float]:
 		"""(x, y, vx, vy) of the ball, velocity over the last VEL_WINDOW_S of sightings."""
@@ -381,6 +402,25 @@ class PreySession:
 		if r.sim_ferret is not None:
 			row["ferret_true_x"], row["ferret_true_y"] = r.sim_ferret.x, r.sim_ferret.y
 
+	def _ball_test_results(self) -> None:
+		from prey_eval.ball_test import ARRIVE_MM, ball_test_metrics, save_map
+
+		m = ball_test_metrics(self.res.rows, self.test)
+		m["route"] = self.test["route"]
+		self.res.meta["ball_test"] = m
+		frame = self.rig.tap.last
+		if self.p.out_dir is None or frame is None or frame.pixels is None:
+			return
+		mm2px = self.rig.pipeline.mm_to_px
+		route_px = [(n, mm2px(*p)) for n, p in self.test["route"]]
+		laps = [[mm2px(r["ball_x"], r["ball_y"]) for r in self.res.rows if r.get("ball_valid") and r.get("new_frame")
+			and str(r.get("phase", "")).startswith(f"lap{k} ")] for k in range(1, 4)]
+		path = self.p.out_dir / "ball_test_map.png"
+		x, y = self.test["route"][0][1]
+		arrive_px = abs(mm2px(x + ARRIVE_MM, y)[0] - mm2px(x, y)[0])
+		if save_map(path, frame, route_px, laps, arrive_px):
+			self.res.meta["ball_test"]["map"] = str(path)
+
 	def event(self, source: str, kind: str, **detail) -> None:
 		self.res.events.append((self.rig.now() - self.t0, source, kind, detail))
 
@@ -409,6 +449,8 @@ class PreySession:
 		span = (self.res.rows[-1]["t_s"] - self.res.rows[0]["t_s"]) if len(self.res.rows) > 1 else 0.0
 		self.res.meta = {"contacts": self.contact.summary(span) if self.contact else None, "seconds": self.p.seconds,
 			"lag_s": self.p.lag_s, "drive": self.p.drive, "video": getattr(self.res, "meta_video", None)}
+		if getattr(self, "test", None):
+			self._ball_test_results()
 		if p is not None:
 			self.res.meta.update(safe_gap_mm=p.safe_gap, capture_mm=p.cfg.capture_mm, wins=p.wins,
 				unplanned=p.unplanned_catches, approaches=p.approaches)

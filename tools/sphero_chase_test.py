@@ -78,7 +78,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
 	p.add_argument("--results", default=None, help="default results/ (results/dry-run/ with --dry-run)")
 	p.add_argument("--serial", default="24676894", help="overhead camera serial")
 	p.add_argument("--exposure-us", type=float, default=2000.0)
-	p.add_argument("--fps", type=float, default=169.0)
+	# Why 200: the overhead acA1300-200um (the rig's only 200 Hz camera) does ~203 fps at full
+	# 1280×1024 with a 2 ms exposure; 169 was only what earlier latency runs were measured at.
+	p.add_argument("--fps", type=float, default=200.0, help="camera frame rate (default 200)")
 	p.add_argument("--arena-mm", default=None, help="x0,y0,x1,y1 floor box in camera arena mm (default: camera view)")
 	p.add_argument("--wall-margin-mm", type=float, default=80.0)
 	p.add_argument("--standoff-mm", type=float, default=120.0, help="closest the Sphero drives to the toy")
@@ -104,6 +106,9 @@ def _prey_args(p: argparse.ArgumentParser) -> None:
 		help="prey mode: policy override, e.g. tease_band_mm=250 or win_every=2,4 (repeatable)")
 	p.add_argument("--prey-still", action="store_true",
 		help="prey mode control: the ball is never driven (no calibration); ferret, contacts and pushes are still scored")
+	p.add_argument("--ball-test", action="store_true",
+		help="no ferret: the ball drives a planned route at 3 speeds; route + tracked path on video.mp4 and "
+			"ball_test_map.png; scores detection, jitter, speed, delays, distance from the route (implies --save-video)")
 	p.add_argument("--save-video", action="store_true",
 		help="prey mode: write video.mp4 into the run folder (tracking drawn on, t_s stamped; needs ffmpeg)")
 
@@ -124,7 +129,7 @@ def main(argv: list[str] | None = None) -> dict:
 		print("\n".join(list_spheros()) or "no Sphero found (charged, awake, BLE on?)")
 		return {}
 	profile = load_profile(age_pnd=a.age_pnd, worst_case=a.age_pnd is None)
-	if a.prey:
+	if a.prey or a.ball_test:
 		return run_prey(a, profile)
 	targets = targets_from_profile(profile)
 	if a.max_engagement:
@@ -186,8 +191,8 @@ def run_prey(a: argparse.Namespace, fp) -> dict:
 	a.run_id = time.strftime("%Y%m%d-%H%M%S") + ("-dry" if a.dry_run else "")
 	run_dir = results / "sphero_prey" / a.run_id
 	run_dir.mkdir(parents=True, exist_ok=True)
-	prey = PreyOptions(a.prey, base, a.prey_lag_s or SPHERO_LAG_S, _prey_overrides(a.prey_set), drive=not a.prey_still,
-		video_path=run_dir / "video.mp4" if a.save_video else None)
+	prey = PreyOptions(a.prey or 0.0, base, a.prey_lag_s or SPHERO_LAG_S, _prey_overrides(a.prey_set), drive=not a.prey_still,
+		video_path=run_dir / "video.mp4" if a.save_video or a.ball_test else None, ball_test=a.ball_test, out_dir=run_dir)
 	res = PreySession(rig, opts, prey).run()
 	run_dir, m = save_prey_run(results, prey_run_info(a, res, rig, fp.label), res, rig)
 	_print_prey(res, m, run_dir)
@@ -206,7 +211,14 @@ def _print_prey(res, m: dict, run_dir: Path) -> None:
 	print(f"\nrun → {run_dir}")
 	if res.abort:
 		print(f"ABORTED: {res.abort}")
-	if not m.get("zones"):
+	print(f"camera: {m.get('frames_per_s')} frames/s handled by the loop (camera reports "
+		f"{(m.get('run') or {}).get('camera_fps_reported', 'n/a')} fps)")
+	if m.get("ball_test"):
+		_print_ball_test(m["ball_test"])
+	v = (m.get("run") or {}).get("video")
+	if v and m.get("ball_test"):
+		print(f"video: {v.get('path')} ({v.get('frames')} frames, {v.get('dropped')} dropped){'; ' + v['error'] if v.get('error') else ''}")
+	if not m.get("zones") or m.get("ball_test"):
 		return
 	c, z = m["contacts"], m["zones"]
 	print(f"{m['run_s']} s, both tracked {m['both_tracked_s']} s (ferret seen {m['ferret_seen_share']:.0%}, "
@@ -222,6 +234,24 @@ def _print_prey(res, m: dict, run_dir: Path) -> None:
 	v = (m.get("run") or {}).get("video")
 	if v:
 		print(f"video: {v.get('path')} ({v.get('frames')} frames, {v.get('dropped')} dropped){'; ' + v['error'] if v.get('error') else ''}")
+
+
+def _print_ball_test(b: dict) -> None:
+	j = b.get("still_jitter_mm") or {}
+	print(f"\nBALL TEST: ball detected in {b.get('detection_share', 0):.1%} of frames (longest gap {b.get('longest_gap_s')} s); "
+		f"still-ball jitter sd x {j.get('sd_x')} / y {j.get('sd_y')} mm, 95% within {j.get('p95_radius')} mm")
+	for lap in b.get("laps", []):
+		print(f"  lap {lap['lap']} at {lap['v_cmd']:.0f} mm/s: {lap['arrived']}/{lap['legs']} corners reached; off the route "
+			f"median {lap['cross_track_median_mm']} / 95% {lap['cross_track_p95_mm']} / max {lap['cross_track_max_mm']} mm; "
+			f"stop error at corners median {lap['corner_error_median_mm']}, max {lap['corner_error_max_mm']} mm")
+	print("  leg                   cmd mm/s  measured  heading err°  start delay s  stop time s  result")
+	for l in b.get("legs", []):
+		print(f"  {l['name']:<20} {l['v_cmd']:>8.0f}  {l['v_measured'] if l['v_measured'] is not None else '-':>8}  "
+			f"{l['heading_error_deg'] if l['heading_error_deg'] is not None else '-':>12}  "
+			f"{l['start_delay_s'] if l['start_delay_s'] is not None else '-':>13}  "
+			f"{l['stop_time_s'] if l['stop_time_s'] is not None else '-':>11}  {l['result']}")
+	if b.get("map"):
+		print(f"  map: {b['map']}")
 
 
 def _write_profile(prof, path: Path) -> None:

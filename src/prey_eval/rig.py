@@ -34,7 +34,7 @@ class RigOptions:
 	serial: str = RIG_CAMERA_SERIAL
 	exposure_us: float = 2000.0  # Why: what config/loop_latency.json was measured at
 	gain_db: float = 6.0
-	fps: float = 169.0
+	fps: float = 200.0  # Why: the acA1300-200um runs ~203 fps at full frame, 2 ms exposure
 	render_width_px: int = 640
 	seed: int = 0
 	arena_mm: Box | None = None  # soft-wall box for the Sphero centre; default FOV − margin

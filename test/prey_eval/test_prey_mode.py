@@ -216,3 +216,32 @@ def test_contact_on_a_rolling_ball_is_a_catch_and_driven_motion_is_no_push() -> 
 	for k in range(1, 51):
 		c.update(0.99 + k * 0.01, None, None, (420.0, 0.0), 0.0, True)
 	assert c.current.held_s == pytest.approx(0.5, abs=0.01) and len(c.episodes) == 1
+
+
+def test_ball_test_dry_run_drives_the_route_and_scores_it(tmp_path) -> None:
+	from prey_eval import ball_test as bt
+	from prey_eval.prey_results import prey_run_info, save_prey_run
+	from prey_eval.prey_rig import build_prey_dry_rig
+	from prey_eval.prey_session import PreyOptions, PreySession
+	from prey_eval.rig import RigOptions
+	from prey_eval.session import SessionOptions
+
+	fp = load_profile(age_pnd=43)
+	fm = FerretModel(fp.max_speed_mm_s, fp.peak_speed_mm_s, fp.max_accel_mm_s2, fp.lunge_distance_mm, fp.capture_radius_mm)
+	rig = build_prey_dry_rig(RigOptions(dry_run=True, render_width_px=400, fps=60.0, seed=5), fm)
+	opts = SessionOptions([], None, cal_levels=(60, 200), cal_path=tmp_path / "cal.json", seed=5, tick_s=0.004)
+	bt.LAP_SPEEDS = (300.0,)  # one lap keeps the test short
+	try:
+		res = PreySession(rig, opts, PreyOptions(0.0, _base(), ball_test=True, out_dir=tmp_path)).run()
+	finally:
+		bt.LAP_SPEEDS = (150.0, 300.0, 450.0)
+	assert res.abort is None, res.abort
+	b = res.meta["ball_test"]
+	assert b["detection_share"] > 0.95
+	lap = b["laps"][0]
+	assert lap["arrived"] == lap["legs"] == len(bt.route((0, 0, 1000, 1000))) - 1
+	assert lap["cross_track_p95_mm"] < 60.0
+	assert (tmp_path / "ball_test_map.png").exists()
+	args = argparse.Namespace(prey=0.0, seed=5, note="")
+	_, m = save_prey_run(tmp_path, prey_run_info(args, res, rig, fp.label), res, rig)
+	assert m["ball_test"]["legs"]

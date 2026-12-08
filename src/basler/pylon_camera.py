@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 
 from dataclasses import replace
@@ -64,6 +65,8 @@ class PylonAceCamera:
 			self.settings = replace(self.settings, width=ground.width_px, height=ground.height_px)
 		configure_instant_camera(self._require(), self.settings)
 		self._fov = _fov_after_configure(self._require(), self.model, ground)
+		self.resulting_fps = _resulting_fps(self._require())
+		_report_fps(self.settings, self.resulting_fps)
 
 	def start_grabbing(self) -> None:
 		# Why: LatestImageOnly drops stale USB frames, like pylon-track.
@@ -152,6 +155,31 @@ class PylonAceCamera:
 			pixels=_pixels_from_grab(grab),
 			grab_ok=True,
 		)
+
+
+def _resulting_fps(cam: object) -> float | None:
+	"""The frame rate the camera says it will deliver with these settings. Why: asking for
+	200 fps is not getting it — exposure, ROI or the USB link can hold it lower."""
+	for name in ("ResultingFrameRate", "BslResultingAcquisitionFrameRate", "ResultingFrameRateAbs"):
+		try:
+			node = getattr(cam, name)
+			return float(node.GetValue() if hasattr(node, "GetValue") else node)
+		except Exception:  # noqa: BLE001 — node names differ between ace generations
+			continue
+	return None
+
+
+def _report_fps(s, got: float | None) -> None:
+	if not s.frame_rate_enable:
+		return
+	if got is None:
+		print(f"camera: asked for {s.frame_rate_fps:.0f} fps (camera does not report the resulting rate)")
+		return
+	print(f"camera: asked for {s.frame_rate_fps:.0f} fps, camera will deliver {got:.1f} fps "
+		f"(exposure {s.exposure_time_us:.0f} µs, {s.width}×{s.height})")
+	if got < s.frame_rate_fps - 1.0:
+		print(f"WARNING: camera limited to {got:.1f} fps — shorten the exposure, reduce the image size, "
+			"or check the USB 3 link (DeviceLinkThroughputLimit)", file=sys.stderr)
 
 
 def _create_instant_camera(pylon: object) -> object:

@@ -44,6 +44,9 @@ class PreyRig:
 	def start(self) -> None:
 		for step in (self.tap.open, self.tap.configure, self.tap.start_grabbing):
 			step()
+		got = getattr(self.tap, "resulting_fps", None)
+		if got:
+			self.meta["camera_fps_reported"] = round(got, 2)
 
 	def shutdown(self) -> None:
 		self.tap.close()

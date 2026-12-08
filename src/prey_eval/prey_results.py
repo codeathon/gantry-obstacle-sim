@@ -30,6 +30,7 @@ def prey_metrics(rows: list[dict], meta: dict) -> dict:
 	frames = [r for r in rows if r.get("new_frame")]
 	span = (frames[-1]["t_s"] - frames[0]["t_s"]) if len(frames) > 1 else 0.0
 	return {"run_s": round(span, 1), "both_tracked_s": round(tracked, 1),
+		"frames_per_s": round((len(frames) - 1) / span, 1) if span else None,
 		"ferret_seen_share": _share(frames, "ferret_valid"), "ball_seen_share": _share(frames, "ball_valid"),
 		"held_s": round(_held_time(frames), 1), "zones": _zones(steps, tracked),
 		"contacts": meta.get("contacts") or {}, "chases": _chases(steps),
@@ -93,6 +94,8 @@ def save_prey_run(results_dir: Path, info: dict, res, rig) -> tuple[Path, dict]:
 	m = prey_metrics(res.rows, res.meta) if res.rows else {}
 	m["run"] = info
 	m["calibration"] = res.calibration
+	if res.meta.get("ball_test"):
+		m["ball_test"] = res.meta["ball_test"]
 	(run_dir / "summary.json").write_text(json.dumps(m, indent=2, default=str))
 	return run_dir, m
 
@@ -109,4 +112,5 @@ def prey_run_info(args, res, rig, profile_label: str) -> dict:
 		"mode": "prey" if res.meta.get("drive", True) else "prey-still", "age_band": profile_label, "sphero_name": getattr(rig.sphero, "name", ""),
 		"sphero_max_speed_mm_s": round(cal.max_speed_mm_s, 1) if cal else "", "seconds": args.prey,
 		"lag_s": res.meta.get("lag_s"), "seed": args.seed, "abort": res.abort or "", "note": args.note,
-		"overrides": list(getattr(args, "prey_set", []) or []), "video": res.meta.get("video")}
+		"overrides": list(getattr(args, "prey_set", []) or []), "video": res.meta.get("video"),
+		"camera_fps_reported": rig.meta.get("camera_fps_reported")}

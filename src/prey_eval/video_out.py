@@ -36,15 +36,17 @@ class VideoSaver:
 		self.thread = threading.Thread(target=self._work, name="video-saver", daemon=True)
 		self.thread.start()
 
-	def put(self, pixels: bytes, width: int, height: int, ball_px, ferret_px, label: str, color=(0, 255, 255)) -> None:
-		"""ball_px / ferret_px: full-resolution pixel (x, y) or None."""
+	def put(self, pixels: bytes, width: int, height: int, ball_px, ferret_px, label: str, color=(0, 255, 255),
+			lines=None, trail=None) -> None:
+		"""ball_px / ferret_px: full-resolution pixel (x, y) or None; lines: polylines to draw
+		(the ball test's planned route), trail: the ball's recent path; both full-res px."""
 		if self.proc is None:
 			return
 		import numpy as np
 
 		small = np.frombuffer(pixels, np.uint8).reshape(height, width)[:: self.scale, :: self.scale][: self.h, : self.w].copy()
 		try:
-			self.q.put_nowait((small, ball_px, ferret_px, label, color))
+			self.q.put_nowait((small, ball_px, ferret_px, label, color, lines, list(trail) if trail else None))
 		except queue.Full:
 			self.dropped += 1
 
@@ -55,9 +57,10 @@ class VideoSaver:
 			item = self.q.get()
 			if item is None:
 				break
-			small, ball, fer, label, color = item
+			small, ball, fer, label, color, lines, trail = item
 			img = cv2.cvtColor(small, cv2.COLOR_GRAY2BGR)
 			s = self.scale
+			self._paths(cv2, img, lines, trail)
 			if fer is not None:
 				cv2.circle(img, (int(fer[0] / s), int(fer[1] / s)), 17, (0, 0, 255), 2)
 			if ball is not None:
@@ -69,6 +72,15 @@ class VideoSaver:
 			except (BrokenPipeError, OSError) as exc:
 				self.error = f"ffmpeg stopped: {exc}"
 				break
+
+	def _paths(self, cv2, img, lines, trail) -> None:
+		import numpy as np
+
+		s = self.scale
+		for pl in lines or []:
+			cv2.polylines(img, [np.int32([(x / s, y / s) for x, y in pl])], False, (255, 80, 0), 1, cv2.LINE_AA)
+		if trail and len(trail) > 1:
+			cv2.polylines(img, [np.int32([(x / s, y / s) for x, y in trail])], False, (0, 220, 0), 1, cv2.LINE_AA)
 
 	def close(self) -> dict:
 		if self.proc is None:
