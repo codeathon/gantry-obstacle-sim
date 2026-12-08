@@ -7,6 +7,11 @@ stamped with the session time (t_s in recording.csv) for a frame-exact cross-che
 Encoding runs in a background thread through ffmpeg (libx264, -preset veryfast); the
 chase loop only hands over a half-size copy and never waits: when the writer falls
 behind, frames are dropped and counted rather than slowing the loop.
+
+Why fragmented MP4 and ffmpeg in its own session: a plain MP4 is unplayable until ffmpeg
+writes its index at the end, and Ctrl-C reached ffmpeg too and killed it first (rig,
+8 Dec 2026: a 0.8 MB video with no index). Now Ctrl-C only stops the run, which then
+closes the video, and even a crash leaves every fragment (2 s at most) up to then playable.
 """
 
 from __future__ import annotations
@@ -32,7 +37,8 @@ class VideoSaver:
 			return
 		self.proc = subprocess.Popen([exe, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24",
 			"-s", f"{self.w}x{self.h}", "-r", f"{fps:.3f}", "-i", "-", "-c:v", "libx264", "-preset", "veryfast",
-			"-crf", "23", "-pix_fmt", "yuv420p", str(self.path)], stdin=subprocess.PIPE)
+			"-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-g", "50", "-flush_packets", "1",
+			str(self.path)], stdin=subprocess.PIPE, start_new_session=True)
 		self.thread = threading.Thread(target=self._work, name="video-saver", daemon=True)
 		self.thread.start()
 
