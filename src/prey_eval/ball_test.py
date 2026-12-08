@@ -27,6 +27,9 @@ LAP_SPEEDS = (150.0, 300.0, 450.0)
 STILL_S, STOP_S = 3.0, 0.8
 ARRIVE_MM = 40.0
 LOOKAHEAD_MM = 80.0
+# Why 100: the rig's Mini barely moves from rest at 60 mm/s (≈ 33 drive units; its
+# calibration has 49 mm/s at 30 units), so a 60 mm/s creep stalled it short of the corner.
+CREEP_MM_S = 100.0
 LEG_TIMEOUT_EXTRA_S = 4.0
 TRAIL_S = 4.0
 
@@ -41,6 +44,12 @@ def route(walls) -> list[tuple[str, tuple[float, float]]]:
 	ym, xm = (y0 + y1) / 2, (x0 + x1) / 2
 	return [("A", a), ("B", b), ("C", c), ("D", d), ("A", a), ("C", c), ("D", d), ("B", b),
 		("L", (x0 + m, ym)), ("R", (x1 - m, ym)), ("M", (xm, ym)), ("A", a)]
+
+
+def _vel_of(s) -> tuple[float, float]:
+	from prey_eval.prey_session import _vel
+
+	return _vel(s._ball_hist) if s.ball_now is not None else (0.0, 0.0)
 
 
 def _proj(p, a, b) -> tuple[float, float, float]:
@@ -129,9 +138,13 @@ class BallTest:
 			u = ahead / L
 			tx, ty = a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1])
 			course = math.degrees(math.atan2(ty - tk.me[1], tx - tk.me[0]))
-			# Why less the lag: the ball keeps rolling for lag s after the slow-down is sent.
-			room = max(0.0, left - v * lag)
-			s._drive(tk.t, course, max(60.0, min(v, math.sqrt(2 * 0.6 * acc * room))))
+			# Why less the lag at the MEASURED speed: the ball keeps rolling for lag s after a
+			# slow-down is sent. Using the commanded speed (first rig run, 8 Dec 2026) left no
+			# room inside ~150 mm at 427 mm/s, the command fell to the floor speed, and the ball
+			# stopped 5–7 cm short of 8 of 11 corners and waited out the timeout.
+			vm = math.hypot(*_vel_of(s))
+			room = max(0.0, left - vm * lag)
+			s._drive(tk.t, course, max(CREEP_MM_S, min(v, math.sqrt(2 * 0.6 * acc * room))))
 		return "timeout"
 
 
