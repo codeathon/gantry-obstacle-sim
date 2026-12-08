@@ -31,6 +31,11 @@ LOOKAHEAD_MM = 80.0
 # calibration has 49 mm/s at 30 units), so a 60 mm/s creep stalled it short of the corner.
 CREEP_MM_S = 100.0
 LEG_TIMEOUT_EXTRA_S = 4.0
+# Speed runs: one corner-to-corner run per drive level across the whole soft-wall box.
+# Why: the calibration square's legs are too short for the top levels (rig, 8 Dec 2026:
+# 150 and 200 units ran out of floor and were dropped, capping the ball at 348 mm/s).
+SPEED_RUN_LEVELS = (100, 150, 200, 255)
+SPEED_RUN_MARGIN_MM = 90.0
 TRAIL_S = 4.0
 
 
@@ -74,13 +79,82 @@ class BallTest:
 		s.video_lines = [[s.rig.pipeline.mm_to_px(*p) for _, p in self.route]]
 		s.video_trail = self.trail
 		self._hold(STILL_S, "still", record_as="still")
+		self.speed_runs = self._speed_runs()
+		top = 0.9 * s.caps.max_speed_mm_s
 		self._go(None, self.route[0], min(200.0, top), "approach", -1)
 		for lap, v in enumerate(LAP_SPEEDS):
 			v = min(v, top)
 			for k in range(1, len(self.route)):
 				self._go(self.route[k - 1], self.route[k], v, f"lap{lap + 1} {self.route[k - 1][0]}-{self.route[k][0]}", lap + 1)
 		s.event("ball_test", "end")
-		return {"route": [(n, [round(c, 1) for c in p]) for n, p in self.route], "legs": self.legs}
+		return {"route": [(n, [round(c, 1) for c in p]) for n, p in self.route], "legs": self.legs,
+			"speed_runs": self.speed_runs}
+
+	# ---- speed runs
+
+	def _speed_runs(self) -> list[dict]:
+		s = self.s
+		x0, y0, x1, y1 = s.walls
+		m = SPEED_RUN_MARGIN_MM
+		ends = [(x0 + m, y0 + m), (x1 - m, y1 - m)]
+		out = []
+		for k, units in enumerate(SPEED_RUN_LEVELS):
+			a, b = ends[k % 2], ends[(k + 1) % 2]
+			self._go(None, ("start", a), 200.0, f"speed run {units} to start", -2)
+			out.append(self._run_level(units, a, b))
+			self._hold(STOP_S, f"speed run {units} stop")
+		self._apply_speed_runs(out)
+		return out
+
+	def _run_level(self, units: int, a, b) -> dict:
+		"""Fixed drive level a→b, steered on the camera; brake in time for the far end."""
+		s = self.s
+		name = f"speed run {units}"
+		s.video_note = f"  {name} units"
+		s.event("ball_test", "speed_run", units=units)
+		lag, acc = s.p.lag_s, max(s.caps.max_accel_mm_s2, 200.0)
+		speeds, end = [], s.rig.now() + 6.0
+		while s.rig.now() < end:
+			tk = self._tick(name)
+			if not tk.new_frame or tk.me is None:
+				continue
+			vx, vy = _vel_of(s)
+			v = math.hypot(vx, vy)
+			left = math.hypot(b[0] - tk.me[0], b[1] - tk.me[1])
+			if left < v * lag + v * v / (2 * acc) + 40.0:
+				break
+			speeds.append(v)
+			s.cmd.observe(tk.t, vx, vy, lag)
+			course = math.degrees(math.atan2(b[1] - tk.me[1], b[0] - tk.me[0]))
+			if s.cmd.last is None or s.cmd.last.units != units or abs((course - s.cmd.last.course_deg + 180) % 360 - 180) > 3:
+				s.cmd.drive_units(tk.t, course, units)
+				s._stopped, s._cmd_mm_s = False, 1.0
+		s._stop(s.rig.now())
+		top = sorted(speeds)[int(0.9 * (len(speeds) - 1))] if speeds else None
+		# Why the top tenth: the run is mostly acceleration; the last stretch is nearest steady.
+		plateau = [v for v in speeds[-max(1, len(speeds) // 4):]]
+		flat = bool(plateau) and top is not None and min(plateau) > 0.85 * top
+		return {"units": units, "mm_s": round(top, 1) if top else None, "steady": flat, "samples": len(speeds)}
+
+	def _apply_speed_runs(self, runs: list[dict]) -> None:
+		"""Merge the measured levels into the calibration (save with --calibrate)."""
+		from dataclasses import replace
+
+		from sphero.calibration import _rising, save_calibration
+
+		s = self.s
+		got = {r["units"]: r["mm_s"] for r in runs if r["mm_s"]}
+		if not got:
+			return
+		table = {u: v for u, v in s.cal.speed_table if u < min(got)}
+		table.update(got)
+		new = _rising(sorted(table.items()))
+		s.cal = replace(s.cal, speed_table=new, max_speed_mm_s=max(v for _, v in new))
+		s.cmd.cal = s.cal
+		s.caps = replace(s.caps, max_speed_mm_s=s.cal.max_speed_mm_s)
+		s.event("ball_test", "speed_table", table=[(u, round(v, 1)) for u, v in new])
+		if s.o.full_calibration and not s.rig.dry_run:
+			save_calibration(s.cal, s.o.cal_path)
 
 	# ---- driving
 

@@ -254,6 +254,12 @@ def _print_ball_test(b: dict) -> None:
 		print(f"  map: {b['map']}")
 	if b.get("heading_trim_deg") is not None:
 		print(f"  heading trim learned from the camera: {b['heading_trim_deg']:+.1f}° (calibrated aim was off by this)")
+	if b.get("speed_scale") is not None:
+		print(f"  speed scale learned from the camera: ×{b['speed_scale']:.3f} (measured / commanded, after the speed runs)")
+	for r in b.get("speed_runs") or []:
+		print(f"  speed run {r['units']:>3} units: {r['mm_s']} mm/s{'' if r['steady'] else ' (still speeding up: a lower bound)'}")
+	if b.get("speed_table"):
+		print("  speed table now: " + ", ".join(f"{u}→{v:.0f}" for u, v in b["speed_table"]))
 
 
 def _write_profile(prof, path: Path) -> None:

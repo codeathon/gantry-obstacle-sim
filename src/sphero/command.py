@@ -16,6 +16,9 @@ TRIM_GAIN = 0.005  # per camera frame (~1 s to settle at 169 fps)
 TRIM_MAX_DEG = 30.0
 TRIM_MIN_MM_S = 80.0  # only learn from a ball clearly rolling
 TRIM_STEADY_S = 0.2  # the command must have been in force this long before the lag
+SPEED_STEADY_S = 0.8  # speed: the drive level unchanged this long (the ball needs ~0.6 s to get up to speed)
+SPEED_GAIN = 0.003
+SPEED_SCALE_RANGE = (0.6, 1.6)
 
 
 @dataclass
@@ -39,6 +42,10 @@ class Commander:
 		self.sent = 0
 		self.trim_deg = 0.0
 		self.trim_samples = 0
+		# Measured / commanded speed. Why: the calibration square times legs too short to
+		# reach full speed, so its table reads low and the ball ran 10–20% fast (rig, 8 Dec).
+		self.speed_scale = 1.0
+		self.speed_samples = 0
 		self._sends: deque = deque(maxlen=200)  # (t, course actually sent, units)
 
 	def observe(self, t: float, vx: float, vy: float, lag_s: float) -> None:
@@ -55,10 +62,26 @@ class Commander:
 		self.trim_deg += TRIM_GAIN * (err - self.trim_deg)
 		self.trim_deg = max(-TRIM_MAX_DEG, min(TRIM_MAX_DEG, self.trim_deg))
 		self.trim_samples += 1
+		if abs(err) < 20.0:
+			self._observe_speed(ts, math.hypot(vx, vy))
+
+	def _observe_speed(self, ts: float, measured: float) -> None:
+		"""Learn speed_scale while one drive level has been in force long enough to settle."""
+		recent = [s for s in self._sends if ts - SPEED_STEADY_S < s[0] <= ts]
+		prior = [s for s in self._sends if s[0] <= ts]
+		cmd = prior[-1][3] if prior and len(prior[-1]) > 3 else 0.0
+		if cmd < 100.0 or any(abs(s[2] - prior[-1][2]) > 3 for s in recent):
+			return
+		r = measured / cmd
+		if not 0.5 < r < 2.0:
+			return
+		lo, hi = SPEED_SCALE_RANGE
+		self.speed_scale = max(lo, min(hi, self.speed_scale + SPEED_GAIN * (r - self.speed_scale)))
+		self.speed_samples += 1
 
 	def drive(self, t: float, course_deg: float, speed_mm_s: float) -> Sent | None:
 		"""Returns the command if one was posted, else None."""
-		units = self.cal.units_for(speed_mm_s)
+		units = self.cal.units_for(speed_mm_s / self.speed_scale)
 		heading = self.cal.course_to_heading(course_deg - self.trim_deg)
 		if self.last is not None and not self._changed(heading, units):
 			return None
@@ -66,13 +89,22 @@ class Commander:
 			heading = self.last.heading  # Why: stopping must not spin the ball round
 		self.driver.roll(heading, units)
 		self.last = Sent(t, heading, units, course_deg, speed_mm_s)
-		self._sends.append((t, course_deg - self.trim_deg, units))
+		self._sends.append((t, course_deg - self.trim_deg, units, speed_mm_s))
 		self.sent += 1
+		return self.last
+
+	def drive_units(self, t: float, course_deg: float, units: int) -> Sent:
+		"""A raw drive level (the speed runs measure what each level gives)."""
+		heading = self.cal.course_to_heading(course_deg - self.trim_deg)
+		self.driver.roll(heading, units)
+		self.last = Sent(t, heading, units, course_deg, 0.0)
+		self.sent += 1
+		self._sends.append((t, course_deg - self.trim_deg, units, 0.0))
 		return self.last
 
 	def stop(self, t: float) -> Sent:
 		self.driver.stop()
-		self._sends.append((t, 0.0, 0))
+		self._sends.append((t, 0.0, 0, 0.0))
 		h = self.last.heading if self.last else 0.0
 		self.last = Sent(t, h, 0, self.last.course_deg if self.last else 0.0, 0.0)
 		self.sent += 1

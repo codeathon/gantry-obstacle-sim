@@ -411,6 +411,9 @@ class PreySession:
 		m["route"] = self.test["route"]
 		cmd = getattr(self, "cmd", None)
 		m["heading_trim_deg"] = round(cmd.trim_deg, 2) if cmd is not None else None
+		m["speed_scale"] = round(cmd.speed_scale, 3) if cmd is not None else None
+		m["speed_runs"] = self.test.get("speed_runs")
+		m["speed_table"] = [(u, round(v, 1)) for u, v in self.cal.speed_table] if self.cal else None
 		self.res.meta["ball_test"] = m
 		frame = self.rig.tap.last
 		if self.p.out_dir is None or frame is None or frame.pixels is None:
