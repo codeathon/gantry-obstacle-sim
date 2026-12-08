@@ -59,6 +59,9 @@ class Timing:
 	control_period_s: float
 	gantry_accel_mm_s2: float
 	gantry_speed_mm_s: float
+	# None: the gantry (moves any direction at once). Set: a rolling ball (Sphero) whose
+	# heading turns at this rate and whose drive only pushes along that heading.
+	turn_rate_deg_s: float | None = None
 
 
 @dataclass
@@ -118,10 +121,11 @@ class ChaseRun:
 	"""One simulated chase at 1 ms steps; call run(seconds)."""
 
 	def __init__(self, policy, ferret: FerretModel, timing: Timing, strategy: str,
-			box: ArenaBounds = TRAVEL, seed: int = 0) -> None:
+			box: ArenaBounds = TRAVEL, seed: int = 0, pad_mm: float = ARENA_PAD_MM) -> None:
 		self.policy, self.fm, self.tm, self.strategy, self.box = policy, ferret, timing, strategy, box
 		self.rng = random.Random(seed)
-		pad = ARENA_PAD_MM
+		pad = pad_mm
+		self._course, self._speed = 0.0, 0.0  # rolling-ball state (turn_rate_deg_s set)
 		self.fbox = ArenaBounds(box.x_min - pad, box.x_max + pad, box.y_min - pad, box.y_max + pad)
 		self.f = [self.fbox.x_min + 60.0, self.fbox.y_min + 60.0, 0.0, 0.0]
 		self.c = [box.cx, box.cy, 0.0, 0.0]
@@ -170,11 +174,31 @@ class ChaseRun:
 		if s > self.tm.gantry_speed_mm_s:
 			tx, ty = tx * self.tm.gantry_speed_mm_s / s, ty * self.tm.gantry_speed_mm_s / s
 		c = self.c
-		c[2], c[3] = _limit(c[2], c[3], tx, ty, self.tm.gantry_accel_mm_s2, dt)
+		if self.tm.turn_rate_deg_s:
+			c[2], c[3] = self._roll(tx, ty, dt)
+		else:
+			c[2], c[3] = _limit(c[2], c[3], tx, ty, self.tm.gantry_accel_mm_s2, dt)
 		for i, lo, hi in ((0, self.box.x_min, self.box.x_max), (1, self.box.y_min, self.box.y_max)):
 			c[i] += c[i + 2] * dt
 			if c[i] < lo or c[i] > hi:
 				c[i], c[i + 2] = min(max(c[i], lo), hi), 0.0
+				self._speed = 0.0  # Why: a wall stops a rolling ball dead (sphero.sim._bump)
+
+	def _roll(self, tx: float, ty: float, dt: float) -> tuple[float, float]:
+		"""Rolling ball, as sphero.sim: the heading turns at turn_rate_deg_s and the drive
+		pushes only along it (cos of the heading error), speed ramped at the accel limit.
+		Why: a Sphero must swing round before it can go the other way; a holonomic model
+		made it look as nimble as the gantry."""
+		want = math.hypot(tx, ty)
+		target = 0.0
+		if want > 1.0:
+			err = (math.atan2(ty, tx) - self._course + math.pi) % (2 * math.pi) - math.pi
+			turn = math.radians(self.tm.turn_rate_deg_s) * dt
+			self._course += max(-turn, min(turn, err))
+			target = want * max(0.0, math.cos(err))
+		dv = self.tm.gantry_accel_mm_s2 * dt
+		self._speed += max(-dv, min(dv, target - self._speed))
+		return math.cos(self._course) * self._speed, math.sin(self._course) * self._speed
 
 	def toy(self) -> tuple[float, float]:
 		"""Where the toy on the floor is (trails the carriage by the measured lag)."""

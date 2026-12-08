@@ -34,9 +34,13 @@ class CalibrationPhase:
 		s.run_until(lambda tk: cal.update(tk.t, tk.me, tk.new_frame, tk.ferret, tk.toy), 30.0 * len(levels))
 		if cal.error:
 			raise Abort(cal.error)
+		# Why optional: the check asks whether the chase stack takes the ball for a ferret;
+		# in prey mode the ball is the toy and that detector is told to ignore it.
+		check = getattr(o, "tracking_check", True)
 		still: list = []
-		s.run_for(o.still_s, lambda tk: still.append(tk.ferret) if tk.new_frame else None)
-		fade = self._time_to_fade()
+		if check:
+			s.run_for(o.still_s, lambda tk: still.append(tk.ferret) if tk.new_frame else None)
+		fade = self._time_to_fade() if check else None
 		fit = fit_calibration(cal.legs, r.sphero.name, r.sphero.model)
 		bad = calibration_problems(fit, full)
 		if bad:
@@ -48,7 +52,8 @@ class CalibrationPhase:
 		if full:
 			save_calibration(fit, o.cal_path)
 		self._apply(fit, stored, full)
-		self._check(cal.legs, still, fade)
+		if check:
+			self._check(cal.legs, still, fade)
 
 	def _time_to_fade(self) -> float | None:
 		"""Parked ball: seconds until the chase stack's detector loses it (None = still seen

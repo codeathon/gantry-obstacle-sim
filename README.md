@@ -122,3 +122,16 @@ The ball is steered by the test's own tracker (`src/prey_eval/ball_tracker.py`),
 Known stack limits this test exposes (production defaults unchanged): the detector drops a lone blob as "the toy" once the parked toy has faded into its background, and it ignores a 150 mm disc round the toy, which hides a 42 mm Mini at catch range. To measure the policy with those two switched off for the test only: `--lone-blob-is-ferret --stack-exclude-mm 70`.
 
 Results: `results/sphero_chase/<run_id>/` (`recording.csv` per frame/decision/command, `events.csv`, `metrics.json`, `meta.json`) and one row per run appended to `results/prey_performance.csv` (dry runs: `results/dry-run/`). Metrics: policy states visited / entries / time share / dwell / transitions; response per lunge and approach onset (ball seen moving → policy reacts → encoder shows the toy moving, p50/p90); gap vs the policy's safe gap, planned wins vs unplanned catches, commanded vs encoder toy velocity, error of the policy's ferret look-ahead; how often the stack saw the ball (and how often inside the toy's ignore disc); and per mode the ferret's speed vs commanded vs achieved.
+
+### Prey mode: the real ferret chases the Sphero (`--prey SECONDS`)
+
+The ball is the toy; the gantry stays off (**take the gantry toy out of the arena**). `EngagePolicy` drives the ball with the Sphero preset in `src/chase/sphero_prey.py` (the ball's lag, calibrated speed and acceleration; the same hard safety rules as the gantry). Ball and ferret are both tracked by `SceneTracker` (`src/prey_eval/ball_tracker.py`) against the empty arena; the ball vanishing into the ferret's blob counts as a catch and the ball holds still until it is let go.
+
+```bash
+python3 tools/sphero_chase_test.py --dry-run --prey 60                               # simulated ferret + ball
+python3 tools/sphero_chase_test.py --sphero-name SM-6399 --prey 120 --age-pnd 43      # on the rig
+python3 tools/sphero_chase_test.py --sphero-name SM-6399 --prey 120 --prey-set tease_band_mm=250
+python3 tools/sphero_prey_eval.py [--sweep]                                           # policy vs modelled ferrets
+```
+
+It asks you to: empty the arena (no ferret, gantry toy out) and lift the ball → place the ball → put the ferret in. Results: `results/sphero_prey/<run_id>/` (`recording.csv`, `events.csv`, `summary.json`): time at contact / play / near / far, catches (slow, fast, **bumps** = ball rolling into the ferret, must be 0), ferret chases, policy modes. A ferret that keeps chasing catches a ball this slow every few seconds whatever the policy does (simulation); the preset makes those catches happen on a still or slow ball.

@@ -16,6 +16,12 @@ events.csv, metrics.json, meta.json) and appends one row to results/prey_perform
 	python3 tools/sphero_chase_test.py --sphero-name SM-6399 --calibrate  # first run on the rig
 	python3 tools/sphero_chase_test.py --sphero-name SM-6399 --script sprint:20,bouts:30
 	python3 tools/sphero_chase_test.py --sphero-name SM-6399 --follow 60   # ball just follows the toy
+	python3 tools/sphero_chase_test.py --sphero-name SM-6399 --prey 120    # the FERRET chases the ball
+
+Prey mode (--prey SECONDS): the real ferret chases the Sphero; the gantry stays off (take its
+toy out of the arena). The ball is driven by the engagement policy with the Sphero settings
+of chase.sphero_prey; writes results/sphero_prey/<run_id>/ (recording.csv, events.csv,
+summary.json). --age-pnd picks the ferret's numbers the policy plans against.
 
 Ctrl-C stops the Sphero and the gantry and still saves what was recorded.
 """
@@ -59,6 +65,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
 	p.add_argument("--lure-beyond-mm", type=float, default=None, help="policy: come closer when this far past the band")
 	p.add_argument("--max-engagement", action="store_true",
 		help="preset: --policy-vs sphero --tease-band-mm 250 --lure-beyond-mm 100 (best play share in the dry-run sweep of 3 Dec 2026)")
+	_prey_args(p)
 	p.add_argument("--repeat", type=int, default=1, help="run the script this many times")
 	p.add_argument("--seed", type=int, default=0)
 	p.add_argument("--calibrate", action="store_true", help="full speed calibration (stored per Sphero)")
@@ -88,6 +95,15 @@ def parse(argv: list[str]) -> argparse.Namespace:
 	return p.parse_args(argv)
 
 
+def _prey_args(p: argparse.ArgumentParser) -> None:
+	p.add_argument("--prey", type=float, default=None, metavar="SECONDS",
+		help="prey mode: the real ferret chases the Sphero for SECONDS (gantry off, its toy out)")
+	p.add_argument("--prey-lag-s", type=float, default=None,
+		help="prey mode: camera frame → ball moving, s (default chase.sphero_prey.SPHERO_LAG_S)")
+	p.add_argument("--prey-set", action="append", default=[], metavar="FIELD=VALUE",
+		help="prey mode: policy override, e.g. tease_band_mm=250 or win_every=2,4 (repeatable)")
+
+
 def _rig_options(a: argparse.Namespace) -> RigOptions:
 	box = tuple(float(v) for v in a.arena_mm.split(",")) if a.arena_mm else None
 	return RigOptions(dry_run=a.dry_run, sphero_name=a.sphero_name, sphero_model=a.model, serial=a.serial,
@@ -104,6 +120,8 @@ def main(argv: list[str] | None = None) -> dict:
 		print("\n".join(list_spheros()) or "no Sphero found (charged, awake, BLE on?)")
 		return {}
 	profile = load_profile(age_pnd=a.age_pnd, worst_case=a.age_pnd is None)
+	if a.prey:
+		return run_prey(a, profile)
 	targets = targets_from_profile(profile)
 	if a.max_engagement:
 		a.policy_vs = "sphero"
@@ -135,6 +153,58 @@ def main(argv: list[str] | None = None) -> dict:
 		_write_profile(prof, run_dir / "profile.txt")
 	_print_summary(res, metrics, run_dir, results)
 	return metrics
+
+
+def run_prey(a: argparse.Namespace, fp) -> dict:
+	"""Prey mode (module docstring): ferret chases the Sphero."""
+	from chase.engage import EngageConfig
+	from chase.sphero_prey import SPHERO_LAG_S
+	from prey_eval.prey_results import prey_run_info, save_prey_run
+	from prey_eval.prey_rig import build_prey_dry_rig, build_prey_live_rig
+	from prey_eval.prey_session import PreyOptions, PreySession
+	from simulation.adversary import FerretModel
+
+	base = EngageConfig(capture_mm=fp.capture_radius_mm, lunge_mm=fp.lunge_distance_mm,
+		ferret_accel_mm_s2=fp.max_accel_mm_s2, ferret_peak_mm_s=fp.peak_speed_mm_s, ferret_cruise_mm_s=fp.max_speed_mm_s,
+		loop_delay_s=SPHERO_LAG_S, toy_error_mm=0.0, gantry_accel_mm_s2=1.0, gantry_speed_mm_s=1.0)
+	results = Path(a.results) if a.results else ROOT / ("results/dry-run" if a.dry_run else "results")
+	if a.dry_run:
+		fm = FerretModel(fp.max_speed_mm_s, fp.peak_speed_mm_s, fp.max_accel_mm_s2, fp.lunge_distance_mm,
+			fp.capture_radius_mm, bout_s=fp.engagement_bout_s, rest_s=fp.engagement_rest_s)
+		rig = build_prey_dry_rig(_rig_options(a), fm)
+	else:
+		rig = build_prey_live_rig(_rig_options(a))
+	opts = SessionOptions([], None, full_calibration=a.calibrate, battery_min_pct=a.battery_min, seed=a.seed,
+		cal_path=results / "sphero_calibration.json" if a.dry_run else None,
+		prompt=None if a.dry_run or a.no_prompt else input, no_lift=a.no_lift)
+	prey = PreyOptions(a.prey, base, a.prey_lag_s or SPHERO_LAG_S, _prey_overrides(a.prey_set))
+	res = PreySession(rig, opts, prey).run()
+	run_dir, m = save_prey_run(results, prey_run_info(a, res, rig, fp.label), res, rig)
+	_print_prey(res, m, run_dir)
+	return m
+
+
+def _prey_overrides(items: list[str]) -> dict:
+	out = {}
+	for it in items:
+		k, v = it.split("=", 1)
+		out[k] = tuple(int(x) for x in v.split(",")) if k == "win_every" else float(v)
+	return out
+
+
+def _print_prey(res, m: dict, run_dir: Path) -> None:
+	print(f"\nrun → {run_dir}")
+	if res.abort:
+		print(f"ABORTED: {res.abort}")
+	if not m.get("zones"):
+		return
+	c, z = m["catches"], m["zones"]
+	print(f"{m['run_s']} s, both tracked {m['both_tracked_s']} s (ferret seen {m['ferret_seen_share']:.0%}, "
+		f"ball seen {m['ball_seen_share']:.0%}), ball held {m['held_s']} s")
+	print("time at distance: " + ", ".join(f"{k} {v:.0%}" for k, v in z.items() if v is not None))
+	print(f"catches: {c['n']} ({c['per_min']}/min) — slow {c['slow']}, fast {c['fast']}, bumps {c['bumps']}, planned {c['planned']}")
+	print(f"ferret chases: {m['chases']['n']} (reached the ball {m['chases']['reached_ball']})")
+	print("policy modes: " + ", ".join(f"{k} {v:.0%}" for k, v in m["modes"].items()))
 
 
 def _write_profile(prof, path: Path) -> None:

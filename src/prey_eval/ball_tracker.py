@@ -16,6 +16,10 @@ import math
 from basler.types import CameraFrame
 
 
+ANIMAL_CORE_MM = 60.0  # a blob reaching this close to the ferret's centroid is the ferret
+ANIMAL_FALLBACK_MM = 180.0  # no OpenCV: clear a disc this big instead (half a ferret + margin)
+
+
 class FrameTap:
 	"""Grabber wrapper that keeps the last frame it handed out."""
 
@@ -48,6 +52,11 @@ class BallTracker:
 		self._last_img = None
 		self.n = 0
 		self.park: tuple[float, float, float] | None = None  # toy (x, y, r) tracker px while learning
+		# Prey mode: for this long after the last sighting, only take a blob near it (None: off).
+		self.hold_prior_s: float | None = None
+		self._prior_t = 0.0
+		self._animal = None  # pixels of the ferret's blob this frame (prey mode)
+		self.animal_lr_scale = 0.0  # learning rate under the ferret, × lr
 
 	def _img(self, frame: CameraFrame):
 		import numpy as np
@@ -75,8 +84,10 @@ class BallTracker:
 		self.bg = np.median(stack, axis=0).astype(stack.dtype)
 		self.n = len(frames)
 
-	def update(self, frame: CameraFrame, toy_mm: tuple[float, float], toy_r_mm: float):
-		"""Ball centre in arena mm, or None."""
+	def update(self, frame: CameraFrame, toy_mm: tuple[float, float], toy_r_mm: float,
+			animal_mm: tuple[float, float] | None = None):
+		"""Ball centre in arena mm, or None. animal_mm: a ferret's centroid (prey mode) — every
+		blob that reaches into ANIMAL_CORE_MM of it is the animal and is dropped whole."""
 		import numpy as np
 
 		img = self._img(frame)
@@ -88,15 +99,50 @@ class BallTracker:
 		tx, ty, tr = tx / self.step, ty / self.step, toy_r_mm / self.gsd
 		self._unpark(img, tx, ty)
 		_clear_disc(mask, tx, ty, tr)
+		self._animal = None
+		if animal_mm is not None:
+			self._drop_animal(mask, animal_mm)
 		# Why: ball touching the toy merges into one blob whose remains sit just outside the
 		# cleared disc; call that lost (the session backs off) rather than a position.
 		blobs = [b for b in _blobs(mask) if math.hypot(b[0] - tx, b[1] - ty) > tr + 0.5 * self.r_px]
-		hit = self._pick(blobs)
+		now = frame.host_time_ns * 1e-9
+		hit = self._pick(blobs, now)
 		self._learn_around(img, hit)
-		self.prior = hit
+		if hit is not None:
+			self._prior_t = now
+		if hit is not None or not self._holding(now):
+			self.prior = hit
 		if hit is None:
 			return None
 		return self.px_to_mm(hit[0] * self.step, hit[1] * self.step)
+
+	def _drop_animal(self, mask, animal_mm) -> None:
+		"""Clear every connected blob that reaches into a small core round the animal.
+
+		Why whole blobs and not a disc: a disc round a 300 mm ferret's centroid cut its body
+		in two, and the head and tail ends were ball-sized blobs the tracker then followed
+		(dry run, 8 Dec 2026). A ball touching the ferret merges into its blob and goes too:
+		that is the ferret holding it, which the session handles."""
+		import numpy as np
+
+		try:
+			import cv2
+		except ImportError:
+			ax, ay = self.mm_to_px(*animal_mm)
+			_clear_disc(mask, ax / self.step, ay / self.step, ANIMAL_FALLBACK_MM / self.gsd)
+			return
+		ax, ay = self.mm_to_px(*animal_mm)
+		ax, ay = ax / self.step, ay / self.step
+		# Why dilate first: stripes the ferret's fur matches split it into pieces.
+		grown = cv2.dilate(mask.astype(np.uint8), np.ones((3, 3), np.uint8))
+		_, labels = cv2.connectedComponents(grown, connectivity=8)
+		core = np.zeros(mask.shape, bool)
+		_clear_disc(core, ax, ay, ANIMAL_CORE_MM / self.gsd, value=True)
+		ids = np.unique(labels[core & (labels > 0)])
+		if ids.size:
+			body = np.isin(labels, ids)
+			mask[body] = False
+			self._animal = body
 
 	def in_park(self, x_mm: float, y_mm: float) -> bool:
 		"""Is (x, y) on the toy's start spot, while that spot has not yet been learned?"""
@@ -136,7 +182,11 @@ class BallTracker:
 		self.bg[disc] = img[disc]
 		self.park = None
 
-	def _pick(self, blobs):
+	def _holding(self, now: float) -> bool:
+		"""Still inside hold_prior_s of the last sighting (only when hold_prior_s is set)."""
+		return self.hold_prior_s is not None and self.prior is not None and now - self._prior_t < self.hold_prior_s
+
+	def _pick(self, blobs, now: float = 0.0):
 		ok = [b for b in blobs if 0.3 * self.area <= b[2] <= 3.5 * self.area]
 		if not ok:
 			return None
@@ -144,6 +194,17 @@ class BallTracker:
 			near = min(ok, key=lambda b: math.hypot(b[0] - self.prior[0], b[1] - self.prior[1]))
 			if math.hypot(near[0] - self.prior[0], near[1] - self.prior[1]) <= self.gate_px:
 				return near[0], near[1]
+			alt = getattr(self, "near_px", None)
+			if alt is not None:
+				# Why: a ferret that carried the ball off drops it next to itself.
+				near = min(ok, key=lambda b: math.hypot(b[0] - alt[0], b[1] - alt[1]))
+				if math.hypot(near[0] - alt[0], near[1] - alt[1]) <= self.gate_px:
+					return near[0], near[1]
+			# Why: a ball hidden under a ferret comes back where it went (or wherever the
+			# ferret carried it, near enough); jumping straight to the best blob elsewhere
+			# locked onto a ghost that, being the 'ball', was then never learned away.
+			if self._holding(now):
+				return None
 		best = min(ok, key=lambda b: abs(b[2] - self.area))
 		return best[0], best[1]
 
@@ -171,6 +232,11 @@ class BallTracker:
 			keep = np.zeros(img.shape, bool)
 			_clear_disc(keep, hit[0], hit[1], 1.6 * self.r_px, value=True)
 			upd[keep] = self.bg[keep]
+		a = getattr(self, "_animal", None)
+		if a is not None:
+			# Why: a ferret learned in as it passes leaves a fading trail of ghost blobs, and
+			# one of them was taken for the ball the moment the real one was hidden (dry run).
+			upd[a] = self.bg[a] + self.lr * self.animal_lr_scale * (img[a] - self.bg[a])
 		self.bg = upd
 
 
@@ -198,3 +264,72 @@ def _blobs(mask) -> list[tuple[float, float, float]]:
 		return [(b.x_px, b.y_px, b.area_px) for b in _numpy_blobs(mask, 1.0)]
 	n, _, stats, cent = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
 	return [(float(cent[i][0]), float(cent[i][1]), float(stats[i][cv2.CC_STAT_AREA])) for i in range(1, n)]
+
+
+class SceneTracker(BallTracker):
+	"""Prey mode: the ball AND the ferret from one background model.
+
+	Why not the chase stack's AnimalDetector for the ferret: it learns everything into its
+	background (lr 0.002/frame), so a ferret resting by the ball faded in a few seconds and
+	left a ghost it then tracked 100+ mm off (dry run, 8 Dec 2026). Here the background is
+	the empty arena, learned on around the ball and (40× slower) under the ferret, so a
+	still ferret stays seen and leaves no trail. The ferret is the biggest blob (nearest
+	the last one if several), the ball the ball-sized blob in what is left.
+	"""
+
+	def __init__(self, *a, ferret_min_mm2: float = 2500.0, ferret_gate_mm: float = 300.0, **kw) -> None:
+		super().__init__(*a, **kw)
+		self.ferret_min_px = ferret_min_mm2 / (self.gsd * self.gsd)
+		self.ferret_gate_px = ferret_gate_mm / self.gsd
+		# Why 0.005: at 0.025 a ferret resting 10 s by the ball was a fifth learned in, and the
+		# ghost it left was taken for the ball (dry run, 8 Dec 2026).
+		self.animal_lr_scale = 0.005
+		self.near_px: tuple[float, float] | None = None  # also accept the ball near here (held: the ferret)
+		self.find_ferret = False  # Why: off until the ferret is in (an arm placing the ball is not it)
+		self.ferret_prior: tuple[float, float] | None = None
+
+	def near_ferret(self, on: bool) -> None:
+		"""While the ferret holds the ball, also look for it next to the ferret."""
+		self.near_px = self.ferret_prior if on else None
+
+	def update_scene(self, frame: CameraFrame):
+		"""(ball mm or None, ferret mm or None)."""
+		import numpy as np
+
+		img = self._img(frame)
+		if self.bg is None:
+			self.bg = img
+			return None, None
+		mask = np.abs(img - self.bg) > self.thresh
+		self._animal = self._ferret_body(mask) if self.find_ferret else None
+		if self._animal is not None:
+			mask[self._animal] = False
+		now = frame.host_time_ns * 1e-9
+		hit = self._pick(_blobs(mask), now)
+		self._learn_around(img, hit)
+		if hit is not None:
+			self._prior_t = now
+		if hit is not None or not self._holding(now):
+			self.prior = hit
+		ball = self.px_to_mm(hit[0] * self.step, hit[1] * self.step) if hit else None
+		f = self.ferret_prior
+		return ball, (self.px_to_mm(f[0] * self.step, f[1] * self.step) if f and self._animal is not None else None)
+
+	def _ferret_body(self, mask):
+		import cv2
+		import numpy as np
+
+		# Why a 5×5 dilation: stripes that match the fur cut the ferret into pieces.
+		grown = cv2.dilate(mask.astype(np.uint8), np.ones((5, 5), np.uint8))
+		n, labels, stats, cent = cv2.connectedComponentsWithStats(grown, connectivity=8)
+		big = [i for i in range(1, n) if stats[i][cv2.CC_STAT_AREA] >= self.ferret_min_px]
+		if not big:
+			return None
+		pick = max(big, key=lambda i: stats[i][cv2.CC_STAT_AREA])
+		pr = self.ferret_prior
+		if pr is not None:
+			near = min(big, key=lambda i: math.hypot(cent[i][0] - pr[0], cent[i][1] - pr[1]))
+			if math.hypot(cent[near][0] - pr[0], cent[near][1] - pr[1]) <= self.ferret_gate_px:
+				pick = near
+		self.ferret_prior = (float(cent[pick][0]), float(cent[pick][1]))
+		return labels == pick

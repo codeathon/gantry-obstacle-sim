@@ -77,6 +77,9 @@ class EngageConfig:
 	# Not measured (profile _not_measured): how stale the toy position a chasing ferret
 	# steers by is. 0.1 s is the fast end of the 80–200 ms literature range.
 	ferret_reaction_s: float = 0.1
+	# Play: orbit 3 : freeze this. Why settable: a Sphero is slow to start rolling again
+	# after a freeze (0.3–0.45 s lag, ~0.6 m/s²), so for it the stop costs the next escape.
+	freeze_weight: float = 1.0
 	seed: int | None = None
 
 	@property
@@ -318,6 +321,21 @@ class EngagePolicy:
 		self.next_win = self.rng.randint(*c.win_every)
 		self._hold_until = s.t + c.caught_hold_s
 
+	def caught(self, t: float) -> None:
+		"""A catch seen from outside the policy. Why: when a ferret holds the Sphero the ball
+		merges into the animal's blob and is not tracked, so _note_catch never sees the gap
+		close; the prey session reports it, and the toy then holds still as after any catch."""
+		if getattr(self, "_latched", False) or t < self._hold_until:
+			return
+		if self.mode == "yield":
+			self.wins += 1
+		else:
+			self.unplanned_catches += 1
+		self._latched = True
+		self.approaches = 0
+		self.next_win = self.rng.randint(*self.cfg.win_every)
+		self._hold_until = t + self.cfg.caught_hold_s
+
 	def _note_approach(self, s: _Scene) -> None:
 		# Why: one approach = the ferret closing in on the play zone; counted once each, and
 		# only once it has actually closed APPROACH_CLOSE_MM. Counting on closing speed alone
@@ -380,6 +398,10 @@ class EngagePolicy:
 		# drift away slowly, and stop altogether once the ferret is near.
 		if s.gap < 2.0 * self.cfg.clearance:
 			return 0.0, 0.0
+		return self._away(s, box, self.cfg.yield_speed_mm_s)
+
+	def _away(self, s: _Scene, box: ArenaBounds, speed: float) -> tuple[float, float]:
+		"""Straight away from the ferret at speed; along the wall (toward the middle) near one."""
 		ux, uy = s.px - s.fx, s.py - s.fy
 		n = math.hypot(ux, uy) or 1.0
 		ux, uy = ux / n, uy / n
@@ -388,7 +410,7 @@ class EngagePolicy:
 			if tx * (box.cx - s.px) + ty * (box.cy - s.py) < 0:
 				tx, ty = -tx, -ty
 			ux, uy = tx, ty
-		return ux * self.cfg.yield_speed_mm_s, uy * self.cfg.yield_speed_mm_s
+		return ux * speed, uy * speed
 
 	def _safe(self, s: _Scene, v: tuple[float, float], box: ArenaBounds) -> tuple[float, float]:
 		"""The hard rules (module docstring). Only ever slows or removes motion."""
@@ -471,7 +493,7 @@ class EngagePolicy:
 			return
 		# Why only orbit and freeze, with long dwells (4 Dec 2026): toy motion should be
 		# simple — circle at the play distance, or sit still — not a jinking blur.
-		self._play = self.rng.choices(["orbit", "freeze"], [3, 1])[0]
+		self._play = self.rng.choices(["orbit", "freeze"], [3.0, self.cfg.freeze_weight])[0]
 		dwell = (1.0, 2.0) if self._play == "freeze" else (2.0, 4.0)
 		self._play_until = t + self.rng.uniform(*dwell)
 		self._play_switched = t

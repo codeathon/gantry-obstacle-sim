@@ -59,6 +59,8 @@ class SessionOptions:
 	# Learn the empty arena without lifting the ball (operator away from the rig): drive it
 	# to several spots and take the per-pixel median (see _warmup_no_lift).
 	no_lift: bool = False
+	# Ask whether the chase stack's ferret detector tracks the ball (Sphero-as-ferret runs).
+	tracking_check: bool = True
 
 
 @dataclass

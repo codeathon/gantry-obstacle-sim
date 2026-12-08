@@ -1,0 +1,152 @@
+"""Prey mode (the ferret chases the Sphero): rolling-ball model, Sphero policy preset, the
+scene tracker, the metrics, and a short end-to-end dry run."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from dataclasses import replace
+
+import pytest
+
+from characterize.profile import load_profile
+from chase.engage import EngageConfig, EngagePolicy
+from chase.sphero_prey import PREY_DEFAULTS, SPHERO_LAG_S, sphero_prey_config
+from simulation.adversary import ChaseRun, FerretModel, Timing
+from vision.tracking_frame import TrackingFrame, TrackingQuality, TrackState, TrialPhase
+
+
+def _base() -> EngageConfig:
+	return EngageConfig(capture_mm=150.0, lunge_mm=400.0, ferret_accel_mm_s2=10000.0, ferret_peak_mm_s=1600.0,
+		ferret_cruise_mm_s=700.0, loop_delay_s=0.05, toy_error_mm=10.0, gantry_accel_mm_s2=4000.0,
+		gantry_speed_mm_s=1400.0)
+
+
+def _run(turn: float | None) -> ChaseRun:
+	tm = Timing(0.0, 0.0, 0.0, 0.1, 600.0, 650.0, turn_rate_deg_s=turn)
+	fm = FerretModel(300.0, 600.0, 3000.0, 300.0, 150.0)
+	return ChaseRun(lambda *a, **k: None, fm, tm, "pursuit")
+
+
+def test_rolling_ball_must_slow_to_reverse() -> None:
+	"""A Sphero heading +x told to go −x slows through zero; it cannot flip on the spot."""
+	r = _run(720.0)
+	r._course, r._speed, r.c[2] = 0.0, 500.0, 500.0
+	speeds = []
+	for _ in range(300):
+		vx, vy = r._roll(-500.0, 0.0, 1e-3)
+		speeds.append(math.hypot(vx, vy))
+	assert min(speeds) < 400.0  # it had to brake while swinging round
+	assert abs(math.degrees(r._course)) == pytest.approx(180.0, abs=1.0)
+
+
+def test_gantry_model_unchanged_without_turn_rate() -> None:
+	r = _run(None)
+	r.cmd = (300.0, 0.0)
+	r._gantry(0.1)
+	assert r.c[2] == pytest.approx(60.0)  # 600 mm/s² × 0.1 s, any direction at once
+
+
+def test_preset_takes_the_ball_numbers_and_overrides() -> None:
+	c = sphero_prey_config(_base(), 500.0, 600.0, tease_band_mm=222.0)
+	assert c.loop_delay_s == SPHERO_LAG_S and c.gantry_speed_mm_s == 500.0 and c.gantry_accel_mm_s2 == 600.0
+	assert c.evade_speed_mm_s == 500.0 and c.gentle_accel_mm_s2 == 600.0
+	assert c.tease_band_mm == 222.0 and c.caught_hold_s == PREY_DEFAULTS["caught_hold_s"]
+	assert c.tease_speed_mm_s <= 500.0 and c.lure_speed_mm_s <= 500.0
+	# The ferret's numbers are kept.
+	assert c.capture_mm == 150.0 and c.lunge_mm == 400.0
+	# A slow ball reacting late must keep the ferret further off than the gantry does.
+	assert EngagePolicy(c).safe_gap > EngagePolicy(_base()).safe_gap
+
+
+def _frame(t: float, ferret: tuple, ball: tuple) -> TrackingFrame:
+	return TrackingFrame(host_time_ns=int(t * 1e9), ferret=TrackState(*ferret, 0.0, 0.0, True),
+		prey=TrackState(*ball, 0.0, 0.0, True), quality=TrackingQuality(1.0, 1.0), trial_phase=TrialPhase.running)
+
+
+def test_external_catch_holds_the_toy_still() -> None:
+	p = EngagePolicy(replace(sphero_prey_config(_base(), 600.0, 600.0), seed=1))
+	p(_frame(1.0, (100.0, 100.0), (600.0, 600.0)), None, 0, 0, None)
+	p.caught(1.0)
+	p.caught(1.1)  # the same catch, reported twice
+	assert p.unplanned_catches + p.wins == 1
+	d = p(_frame(1.5, (700.0, 600.0), (900.0, 600.0)), None, 0, 0, None)
+	assert d.reason == "caught" and d.target_vx_mm_s == 0.0 and d.target_vy_mm_s == 0.0
+
+
+def _img_frame(img, t: float):
+	from basler.types import CameraFrame
+
+	return CameraFrame(frame_index=1, camera_ts_ns=int(t * 1e9), host_time_ns=int(t * 1e9),
+		width_px=img.shape[1], height_px=img.shape[0], pixels=img.tobytes(), grab_ok=True)
+
+
+def _scene(ferret=None, ball=None):
+	import numpy as np
+
+	from characterize.synthetic import _ellipse
+
+	img = np.full((300, 400), 120, np.uint8)
+	if ferret:
+		_ellipse(img, ferret[0], ferret[1], 75.0, 20.0, 0.0, 220)
+	if ball:
+		_ellipse(img, ball[0], ball[1], 10.5, 10.5, 0.0, 30)
+	return img
+
+
+def test_scene_tracker_finds_ball_and_ferret_and_hides_a_held_ball() -> None:
+	pytest.importorskip("cv2")
+	from prey_eval.ball_tracker import SceneTracker
+
+	tr = SceneTracker(lambda x, y: (x, y), lambda x, y: (x, y), 1.0, 21.0)
+	tr.learn(_img_frame(_scene(), 0.0))
+	tr.find_ferret = True
+	ball, fer = tr.update_scene(_img_frame(_scene((100, 150), (300, 150)), 0.01))
+	assert ball == pytest.approx((300, 150), abs=3) and fer == pytest.approx((100, 150), abs=3)
+	# Ball against the ferret's nose: one blob, the ferret has it.
+	tr.hold_prior_s = 5.0
+	ball, fer = tr.update_scene(_img_frame(_scene((100, 150), (185, 150)), 0.02))
+	assert ball is None and fer is not None
+	# A ferret standing still for a long time is not learned into the background.
+	for k in range(400):
+		_, fer = tr.update_scene(_img_frame(_scene((100, 150), (300, 150)), 0.03 + k * 0.006))
+	assert fer == pytest.approx((100, 150), abs=3)
+
+
+def test_prey_metrics_counts_catches_and_zones() -> None:
+	from prey_eval.prey_results import prey_metrics
+
+	rows = []
+	for k in range(100):
+		g = 300.0 if k < 50 else 300.0 - 4.0 * (k - 49)  # then closes at 400 mm/s to 100 mm
+		rows.append({"t_s": k * 0.01, "new_frame": 1, "ball_valid": 1, "ferret_valid": 1, "held": 0,
+			"ball_x": 500.0, "ball_y": 0.0, "ferret_x": 500.0 - g, "ferret_y": 0.0, "gap_mm": g, "mode": "tease"})
+	cs = [{"t": 0.5, "speed_mm_s": 20.0, "toward_mm_s": 0.0, "mode": "tease", "gap_mm": 100.0},
+		{"t": 0.9, "speed_mm_s": 400.0, "toward_mm_s": 300.0, "mode": "evade", "gap_mm": 120.0}]
+	m = prey_metrics(rows, {"catches": cs})
+	assert m["zones"]["play"] == pytest.approx(0.88, abs=0.03) and m["zones"]["contact"] == pytest.approx(0.12, abs=0.03)
+	assert m["catches"]["n"] == 2 and m["catches"]["slow"] == 1 and m["catches"]["bumps"] == 1
+	assert m["chases"]["n"] == 1 and m["chases"]["reached_ball"] == 1
+
+
+def test_prey_dry_run_end_to_end(tmp_path) -> None:
+	from prey_eval.prey_results import prey_run_info, save_prey_run
+	from prey_eval.prey_rig import build_prey_dry_rig
+	from prey_eval.prey_session import PreyOptions, PreySession
+	from prey_eval.rig import RigOptions
+	from prey_eval.session import SessionOptions
+
+	fp = load_profile(age_pnd=43)
+	fm = FerretModel(fp.max_speed_mm_s, fp.peak_speed_mm_s, fp.max_accel_mm_s2, fp.lunge_distance_mm,
+		fp.capture_radius_mm, bout_s=fp.engagement_bout_s, rest_s=fp.engagement_rest_s)
+	rig = build_prey_dry_rig(RigOptions(dry_run=True, render_width_px=400, fps=100.0, seed=4), fm)
+	opts = SessionOptions([], None, cal_levels=(60, 200), cal_path=tmp_path / "cal.json", seed=4, tick_s=0.002)
+	base = replace(_base(), capture_mm=fp.capture_radius_mm, lunge_mm=fp.lunge_distance_mm)
+	res = PreySession(rig, opts, PreyOptions(12.0, base)).run()
+	assert res.abort is None, res.abort
+	args = argparse.Namespace(prey=12.0, seed=4, note="")
+	run_dir, m = save_prey_run(tmp_path, prey_run_info(args, res, rig, fp.label), res, rig)
+	assert (run_dir / "recording.csv").exists() and json.loads((run_dir / "summary.json").read_text())["zones"]
+	assert m["catches"]["bumps"] == 0
+	assert m["ferret_seen_share"] > 0.9

@@ -1,0 +1,65 @@
+"""The engagement policy retuned for a Sphero as the prey toy (the ferret chases the ball).
+
+Why a preset and not a new policy: the hard safety rules, the play modes and the planned
+wins of chase.engage are what the rig owner asked for (4 Dec 2026); only the toy changes.
+What changes with it is everything the policy derives from the toy's response:
+
+	loop_delay_s     camera frame → ball visibly rolling: BLE + spin-up, 0.3–0.45 s measured
+	                 (Dec 2026), against ~0.05 s for the gantry. The policy already acts on
+	                 where the ferret will be after this delay, so a longer delay = aim further
+	                 ahead and leave earlier.
+	gantry_*         the ball's calibrated top speed and acceleration (~0.65 m/s, ~0.6 m/s²)
+	gentle accel     = the ball's own accel: it has nothing harder to give when urgent
+	freeze           off by default: a stopped ball needs ~0.35 s + spin-up to move again
+	tease/lure       slower than the gantry's so the ball keeps a little speed in hand
+
+The ball can never out-run a lunge (ferret 8–10 m/s²), so the aim is not escape but a good
+chase: stay in play distance, move away early, and let the ferret win every few approaches.
+Defaults from tools/sphero_prey_eval.py (8 Dec 2026); see that tool's docstring.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from chase.engage import EngageConfig
+
+SPHERO_LAG_S = 0.35  # command → ball visibly moving (measured 0.3–0.45 s, Dec 2026)
+SPHERO_TRACK_ERROR_MM = 20.0  # ball tracker centroid vs true centre (half a Mini, rounded)
+
+# Tuned in simulation (tools/sphero_prey_eval.py, 8 Dec 2026, 2 seeds × 5 strategies × 3 age
+# bands × 60 s); overridable from the command line. Against the gantry defaults these took
+# bumps (ball rolling INTO the ferret at catch) from 22 to 0, catches with the ball still
+# rolling fast from 37% to 17%, and time rolling at the ferret from 19 s to 1 s, for play
+# time 30% → 22% (the ball now sits still longer under a ferret that has it). Play settings
+# (band, lure distance, speeds, freeze) moved nothing beyond noise: a ferret that keeps
+# chasing catches a ball this slow every ~4 s whatever it does.
+PREY_DEFAULTS = {
+	"tease_band_mm": 150.0,
+	"lure_beyond_mm": 250.0,
+	"tease_speed_mm_s": 250.0,
+	"lure_speed_mm_s": 300.0,
+	"win_every": (3, 5),
+	"freeze_weight": 0.0,
+	# Why 0.8: the ball takes ~0.35 s to react and ~1 s to stop from top speed, so it may
+	# close on the ferret only slowly (1.5 gave 16 bumps against a P43 kit).
+	"approach_gain_per_s": 0.8,
+	# Why 3 s: roughly how long a ferret holds what it caught (simulation.adversary); a ball
+	# that tries to roll out from under it sooner just spins against the animal.
+	"caught_hold_s": 3.0,
+	# Why −50: give way (stop) once the best escape keeps less than 50 mm in hand, rather
+	# than dash on and be caught rolling.
+	"concede_mm": -50.0,
+}
+
+
+def sphero_prey_config(base: EngageConfig, max_speed_mm_s: float, max_accel_mm_s2: float,
+		lag_s: float = SPHERO_LAG_S, **overrides) -> EngageConfig:
+	"""base: the ferret's numbers (profile, age band). Returns it with the ball as the toy."""
+	kw = dict(PREY_DEFAULTS)
+	kw.update(overrides)
+	kw["tease_speed_mm_s"] = min(kw["tease_speed_mm_s"], max_speed_mm_s)
+	kw["lure_speed_mm_s"] = min(kw["lure_speed_mm_s"], max_speed_mm_s)
+	return replace(base, loop_delay_s=lag_s, toy_error_mm=SPHERO_TRACK_ERROR_MM,
+		gantry_speed_mm_s=max_speed_mm_s, gantry_accel_mm_s2=max_accel_mm_s2,
+		evade_speed_mm_s=max_speed_mm_s, gentle_accel_mm_s2=max_accel_mm_s2, **kw)
