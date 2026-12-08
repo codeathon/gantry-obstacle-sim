@@ -114,7 +114,7 @@ def test_scene_tracker_finds_ball_and_ferret_and_hides_a_held_ball() -> None:
 	assert fer == pytest.approx((100, 150), abs=3)
 
 
-def test_prey_metrics_counts_catches_and_zones() -> None:
+def test_prey_metrics_zones_chases_and_contacts() -> None:
 	from prey_eval.prey_results import prey_metrics
 
 	rows = []
@@ -122,11 +122,9 @@ def test_prey_metrics_counts_catches_and_zones() -> None:
 		g = 300.0 if k < 50 else 300.0 - 4.0 * (k - 49)  # then closes at 400 mm/s to 100 mm
 		rows.append({"t_s": k * 0.01, "new_frame": 1, "ball_valid": 1, "ferret_valid": 1, "held": 0,
 			"ball_x": 500.0, "ball_y": 0.0, "ferret_x": 500.0 - g, "ferret_y": 0.0, "gap_mm": g, "mode": "tease"})
-	cs = [{"t": 0.5, "speed_mm_s": 20.0, "toward_mm_s": 0.0, "mode": "tease", "gap_mm": 100.0},
-		{"t": 0.9, "speed_mm_s": 400.0, "toward_mm_s": 300.0, "mode": "evade", "gap_mm": 120.0}]
-	m = prey_metrics(rows, {"catches": cs})
+	m = prey_metrics(rows, {"contacts": {"n": 2}})
 	assert m["zones"]["play"] == pytest.approx(0.88, abs=0.03) and m["zones"]["contact"] == pytest.approx(0.12, abs=0.03)
-	assert m["catches"]["n"] == 2 and m["catches"]["slow"] == 1 and m["catches"]["bumps"] == 1
+	assert m["contacts"]["n"] == 2
 	assert m["chases"]["n"] == 1 and m["chases"]["reached_ball"] == 1
 
 
@@ -148,7 +146,7 @@ def test_prey_dry_run_end_to_end(tmp_path) -> None:
 	args = argparse.Namespace(prey=12.0, seed=4, note="")
 	run_dir, m = save_prey_run(tmp_path, prey_run_info(args, res, rig, fp.label), res, rig)
 	assert (run_dir / "recording.csv").exists() and json.loads((run_dir / "summary.json").read_text())["zones"]
-	assert m["catches"]["bumps"] == 0
+	assert m["contacts"]["bumps"] == 0 and m["contacts"]["n"] >= 1
 	assert m["ferret_seen_share"] > 0.9
 
 
@@ -175,3 +173,46 @@ def test_scene_tracker_splits_dark_ferret_and_bright_ball_by_brightness() -> Non
 	assert tr.split == -1
 	ball, fer = tr.update_scene(_img_frame(scene((185, 150)), 1.0))
 	assert ball == pytest.approx((185, 150), abs=3) and fer is not None
+
+
+def test_contact_episode_touch_push_and_release() -> None:
+	"""A ferret nosing a still ball around is one touch episode with push bouts, not a run
+	of catches; it ends only once the ferret has stepped back for RELEASE_S."""
+	from prey_eval.contact import RELEASE_S, ContactTracker
+
+	c = ContactTracker(150.0)
+	t, dt, events = 0.0, 0.01, []
+	bx = 500.0
+	for k in range(400):  # 4 s: ferret on the ball, pushing it 100 mm/s for 2 s, then resting
+		t = k * dt
+		pushing = 100 <= k < 300
+		bx += 100.0 * dt if pushing else 0.0
+		events.append(c.update(t, (bx, 0.0), (100.0, 0.0) if pushing else (0.0, 0.0), (bx - 160.0, 0.0), 0.0, False))
+	assert events.count("contact_start") == 1 and c.current is not None
+	ep = c.current
+	assert ep.kind == "touch" and ep.push_bouts == 1
+	assert ep.push_s == pytest.approx(2.0, abs=0.05) and ep.push_mm == pytest.approx(200.0, abs=10.0)
+	# Ferret steps back: the episode ends after RELEASE_S, not at once.
+	end = None
+	for k in range(1, 300):
+		e = c.update(t + k * dt, (bx, 0.0), (0.0, 0.0), (bx - 400.0, 0.0), 0.0, False)
+		if e == "contact_end":
+			end = k * dt
+			break
+	assert end == pytest.approx(RELEASE_S, abs=0.02)
+
+
+def test_contact_on_a_rolling_ball_is_a_catch_and_driven_motion_is_no_push() -> None:
+	from prey_eval.contact import ContactTracker
+
+	c = ContactTracker(150.0)
+	assert c.update(0.0, (500.0, 0.0), (300.0, 0.0), (360.0, 0.0), 300.0, False) == "contact_start"
+	assert c.current.kind == "catch" and c.current.toward < 0  # rolling away from the ferret
+	# Still coasting from its own drive command: not a push.
+	c.update(0.2, (560.0, 0.0), (300.0, 0.0), (420.0, 0.0), 0.0, False)
+	assert c.current.push_bouts == 0
+	# Hidden in the ferret (frame by frame for 0.5 s): held time, still the same episode.
+	c.update(0.99, (560.0, 0.0), (0.0, 0.0), (420.0, 0.0), 0.0, False)
+	for k in range(1, 51):
+		c.update(0.99 + k * 0.01, None, None, (420.0, 0.0), 0.0, True)
+	assert c.current.held_s == pytest.approx(0.5, abs=0.01) and len(c.episodes) == 1

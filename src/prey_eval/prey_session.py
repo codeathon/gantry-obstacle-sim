@@ -24,10 +24,12 @@ from chase.engage import EngageConfig, EngagePolicy
 from chase.sphero_prey import SPHERO_LAG_S, sphero_prey_config
 from prey_eval.ball_tracker import SceneTracker
 from prey_eval.calib_phase import CalibrationPhase
+from prey_eval.contact import ContactTracker
 from prey_eval.errors import Abort
 from prey_eval.lost import LostHandler
 from prey_eval.session import SessionOptions, SessionResult, Tick
 from prey_eval.stuck import StuckDetector
+from prey_eval.video_out import VideoSaver
 from sphero.command import Commander
 from sphero.protocol import caps_for
 from sphero.wall_learn import WallLearner
@@ -39,6 +41,7 @@ HELD_MM = 250.0  # ball lost this close to the ferret = the ferret has it
 MAX_BALL_MM_S = 1500.0  # faster than any Sphero rolls (Mini 1 m/s spec)
 HIDDEN_HOLD_S = 5.0  # after the ball vanishes, look for it only near where it was this long
 VEL_WINDOW_S = 0.1
+SYNC_FLASHES = 3
 NO_LIFT_SPOTS, NO_LIFT_UNITS, NO_LIFT_HOP_S = 7, 70, 0.5
 
 
@@ -49,6 +52,8 @@ class PreyOptions:
 	lag_s: float = SPHERO_LAG_S
 	overrides: dict = field(default_factory=dict)
 	held_abort_s: float = 120.0  # Why long: a ferret may carry the ball off and keep it
+	drive: bool = True  # False (--prey-still): the ball is never driven; tracked and scored only
+	video_path: object | None = None  # --save-video: MP4 of the trial with the tracking drawn on
 
 
 class PreySession:
@@ -61,17 +66,21 @@ class PreySession:
 		self._ball_hist: deque = deque()
 		self._ferret_hist: deque = deque()
 		self.held_since: float | None = None
-		self.catches: list[dict] = []
 		self.policy: EngagePolicy | None = None
 		self.cal = None
+		self.contact: ContactTracker | None = None
+		self.video: VideoSaver | None = None
+		self._stopped = True  # last drive command was a stop
 
 	def run(self) -> SessionResult:
 		try:
 			self._connect()
 			self._warmup()
-			CalibrationPhase(self).run()
+			if self.p.drive:
+				CalibrationPhase(self).run()
 			self._ferret_in()
-			self._tune_policy()
+			if self.p.drive:
+				self._tune_policy()
 			self._chase()
 		except KeyboardInterrupt:
 			self._abort("ctrl-c")
@@ -155,26 +164,50 @@ class PreySession:
 		self.lost = LostHandler(self.cmd, self.walls, abort_s=self.o.lost_abort_s)
 		self.stuck = StuckDetector(window_s=1.0, min_cmd_mm_s=min(80.0, 0.5 * self.caps.max_speed_mm_s), min_move_mm=15.0)
 		self.wall_learn = WallLearner(self.walls)
+		self.contact = ContactTracker(self.p.base_cfg.capture_mm)
 		self._cmd_mm_s, self._course = 0.0, 0.0
-		self.event("session", "trial_start")
+		self._start_video()
+		self._sync_flash()
+		self.event("session", "trial_start", drive=self.p.drive)
 		self._next_batt = self.rig.now() + 5.0
 		end = self.rig.now() + self.p.seconds
 		while self.rig.now() < end:
 			self._chase_tick(self.tick())
 		self.event("session", "trial_end")
+		self.rig.sphero.set_led(0, 255, 0)  # Why: green = trial over, visible on any video
+		self.run_for(0.6, lambda tk: self._record(tk, None, None) if tk.new_frame else None)
+
+	def _sync_flash(self) -> None:
+		"""Three blue flashes (0.3 s on, 0.3 s off) to line other cameras up with t_s; each
+		flash's start is in events.csv as sync_flash."""
+		for k in range(SYNC_FLASHES):
+			self.rig.sphero.set_led(0, 0, 255)
+			self.event("session", "sync_flash", n=k + 1)
+			self.run_for(0.3, lambda tk: self._record(tk, None, None) if tk.new_frame else None)
+			self.rig.sphero.set_led(255, 255, 255)
+			self.run_for(0.3, lambda tk: self._record(tk, None, None) if tk.new_frame else None)
+
+	def _start_video(self) -> None:
+		# Why on the first frame: the writer needs the frame size, which only the camera knows.
+		self._video_wanted = self.p.video_path is not None
 
 	# ---- one chase step
 
 	def _chase_tick(self, tk: Tick) -> None:
 		sent, d = None, None
-		if tk.me is not None and self._ferret_gap(tk.me) > 300.0 and self.stuck.update(tk.t, tk.me, self._cmd_mm_s):
+		held = self._held(tk)
+		if tk.new_frame:
+			self._contact_step(tk, held)
+		passive = not self.p.drive or self.contact.current is not None
+		if not passive and tk.me is not None and self._ferret_gap(tk.me) > 300.0 and self.stuck.update(tk.t, tk.me, self._cmd_mm_s):
 			self._stalled(tk)
-		if tk.me is None:
-			sent = self._ball_unseen(tk)
+		if passive or held:
+			sent = self._stop(tk.t)
+		elif tk.me is None:
+			sent = self._lost(tk)
 		elif self.wall_learn.backing_off(tk.t):
 			sent = self._drive(tk.t, self.wall_learn.backoff_course(*tk.me), self.wall_learn.backoff_mm_s)
 		elif tk.new_frame:
-			self._ball_seen(tk.t)
 			d = self.policy(self._frame(tk.t), None, 0.0, 0.0, ArenaBounds(self.walls[0], self.walls[2], self.walls[1], self.walls[3]))
 			v = (d.target_vx_mm_s, d.target_vy_mm_s) if d.enable_motion else (0.0, 0.0)
 			course = math.degrees(math.atan2(v[1], v[0])) if math.hypot(*v) > 1.0 else self._course
@@ -186,50 +219,57 @@ class PreySession:
 			self._battery_ok()
 
 	def _drive(self, t: float, course: float, speed: float):
-		self._course, self._cmd_mm_s = course, speed
+		self._course, self._cmd_mm_s, self._stopped = course, speed, speed <= 0.0
 		return self.cmd.drive(t, course, speed)
 
-	def _ball_unseen(self, tk: Tick):
-		"""Held by the ferret (lost right next to it) or lost."""
-		last = self._me
-		if self._ferret is not None and last is not None and self._ferret_gap(last) < HELD_MM:
-			if self.held_since is None:
-				self.held_since = tk.t
-				self._note_catch(tk.t)
-				self._cmd_mm_s = 0.0
-				return self.cmd.stop(tk.t)
-			if tk.t - self.held_since > self.p.held_abort_s:
-				raise Abort(f"ball held or hidden next to the ferret for {self.p.held_abort_s:.0f} s")
-			return None
-		sent, ev = self.lost.lost(tk.t, last, FAR, False)
+	def _stop(self, t: float):
+		"""Motors off (once). Why: in contact the ferret plays with the ball; a ball that
+		drives away, or spins against the animal, ends the play."""
 		self._cmd_mm_s = 0.0
+		if self._stopped:
+			return None
+		self._stopped = True
+		return self.cmd.stop(t)
+
+	def _held(self, tk: Tick) -> bool:
+		"""Ball unseen right next to the ferret: the ferret has it (or is over it)."""
+		t = tk.t
+		held = tk.me is None and self._ferret is not None and self._me is not None and self._ferret_gap(self._me) < HELD_MM
+		if held and self.held_since is None:
+			self.held_since = t
+		elif not held and self.held_since is not None:
+			self.event("session", "released", held_s=round(t - self.held_since, 2))
+			self.held_since = None
+		if held and t - self.held_since > self.p.held_abort_s:
+			raise Abort(f"ball held or hidden next to the ferret for {self.p.held_abort_s:.0f} s")
+		return held
+
+	def _lost(self, tk: Tick):
+		sent, ev = self.lost.lost(tk.t, self._me, FAR, False)
+		self._cmd_mm_s, self._stopped = 0.0, True
 		if ev:
 			self.event("session", ev)
 		return sent
 
-	def _ball_seen(self, t: float) -> None:
-		if self.held_since is not None:
-			self.event("session", "released", held_s=round(t - self.held_since, 2))
-			self.held_since = None
-		was = self.lost.found(t)
-		if was is not None:
-			self.event("session", "reacquired", after_s=round(was, 3))
-		if self._ferret is not None and self._ferret_gap(self._me) < self.policy.cfg.capture_mm:
-			self._note_catch(t)
-
-	def _note_catch(self, t: float) -> None:
-		"""Log the ball's last motion at the catch (speed, and speed INTO the ferret)."""
-		if self.catches and t - self.catches[-1]["t"] < self.policy.cfg.caught_hold_s:
-			return
-		bx, by, vx, vy = self._ball_state()
-		f = self._ferret
-		dx, dy = f.x_mm - bx, f.y_mm - by
-		g = math.hypot(dx, dy) or 1.0
-		row = {"t": t, "speed_mm_s": round(math.hypot(vx, vy), 1), "toward_mm_s": round((vx * dx + vy * dy) / g, 1),
-			"mode": self.policy.mode, "gap_mm": round(g, 1)}
-		self.catches.append(row)
-		self.policy.caught(t)
-		self.event("session", "catch", **{k: v for k, v in row.items() if k != "t"})
+	def _contact_step(self, tk: Tick, held: bool) -> None:
+		if tk.me is not None:
+			was = self.lost.found(tk.t)
+			if was is not None:
+				self.event("session", "reacquired", after_s=round(was, 3))
+		bv = _vel(self._ball_hist) if tk.me is not None else None
+		ev = self.contact.update(tk.t, tk.me, bv, tk.ferret, self._cmd_mm_s, held)
+		if ev == "contact_start":
+			ep = self.contact.current
+			self.rig.sphero.set_led(255, 0, 0)  # Why: red while in contact, for the videos
+			if ep.kind == "catch" and self.policy is not None:
+				self.policy.caught(tk.t)
+			self.event("session", "contact_start", contact=ep.kind, ball_speed_mm_s=round(ep.ball_speed, 1),
+				toward_mm_s=round(ep.toward, 1), mode=self.policy.mode if self.policy else "still")
+		elif ev == "contact_end":
+			self.rig.sphero.set_led(255, 255, 255)
+			d = self.contact.episodes[-1].as_dict()
+			d["contact"] = d.pop("kind")
+			self.event("session", "contact_end", **d)
 
 	def _stalled(self, tk: Tick) -> None:
 		at = [round(v, 1) for v in tk.me]
@@ -252,6 +292,8 @@ class PreySession:
 			self._track(t, frame)
 		self.ball_now = self._me if t - self._seen_t <= self.o.fresh_s else None
 		f = self._ferret
+		if frame is not None and getattr(self, "_video_wanted", False) and frame.pixels is not None:
+			self._video_frame(t, frame)
 		return Tick(t, frame is not None, self.ball_now, (f.x_mm, f.y_mm) if f else None, None)
 
 	def _track(self, t: float, frame) -> None:
@@ -273,6 +315,19 @@ class PreySession:
 		if fer is not None:
 			_push(self._ferret_hist, t, fer)
 			self._ferret = _state(self._ferret_hist, fer)
+
+	def _video_frame(self, t: float, frame) -> None:
+		if self.video is None:
+			self.video = VideoSaver(self.p.video_path, float(self.rig.meta.get("fps") or 169.0), frame.width_px, frame.height_px)
+			if self.video.error:
+				print("WARNING: " + self.video.error)
+		mm2px = self.rig.pipeline.mm_to_px
+		f, ep = self._ferret, self.contact.current if self.contact else None
+		label = f"t {t - self.t0:7.2f} s"
+		if ep is not None:
+			label += f"  CONTACT ({ep.kind})" + ("  held" if self.held_since is not None else "")
+		self.video.put(frame.pixels, frame.width_px, frame.height_px, mm2px(*self.ball_now) if self.ball_now else None,
+			mm2px(f.x_mm, f.y_mm) if f else None, label, (0, 0, 255) if ep is not None else (0, 255, 255))
 
 	def _ball_state(self) -> tuple[float, float, float, float]:
 		"""(x, y, vx, vy) of the ball, velocity over the last VEL_WINDOW_S of sightings."""
@@ -311,7 +366,9 @@ class PreySession:
 			"gap_mm": round(self._ferret_gap(b), 1) if b and f else "", "held": int(self.held_since is not None),
 			"mode": d.reason if d else "", "cmd_vx": d.target_vx_mm_s if d else "", "cmd_vy": d.target_vy_mm_s if d else "",
 			"sent_units": sent.units if sent else "", "sent_course": round(sent.course_deg, 1) if sent else "",
-			"approaches": self.policy.approaches, "wins": self.policy.wins, "unplanned": self.policy.unplanned_catches}
+			"contact": int(bool(self.contact and self.contact.current)),
+			"approaches": self.policy.approaches if self.policy else "", "wins": self.policy.wins if self.policy else "",
+			"unplanned": self.policy.unplanned_catches if self.policy else ""}
 		if b:
 			_, _, row["ball_vx"], row["ball_vy"] = self._ball_state()
 		self._truth(row)
@@ -346,8 +403,12 @@ class PreySession:
 		self.res.events.sort(key=lambda e: e[0])
 		self.res.caps = getattr(self, "caps", None)
 		self.res.acks = list(getattr(r.sphero, "acks", []))
+		if self.video is not None:
+			self.res.meta_video = self.video.close()
 		p = self.policy
-		self.res.meta = {"catches": self.catches, "seconds": self.p.seconds, "lag_s": self.p.lag_s}
+		span = (self.res.rows[-1]["t_s"] - self.res.rows[0]["t_s"]) if len(self.res.rows) > 1 else 0.0
+		self.res.meta = {"contacts": self.contact.summary(span) if self.contact else None, "seconds": self.p.seconds,
+			"lag_s": self.p.lag_s, "drive": self.p.drive, "video": getattr(self.res, "meta_video", None)}
 		if p is not None:
 			self.res.meta.update(safe_gap_mm=p.safe_gap, capture_mm=p.cfg.capture_mm, wins=p.wins,
 				unplanned=p.unplanned_catches, approaches=p.approaches)

@@ -102,6 +102,10 @@ def _prey_args(p: argparse.ArgumentParser) -> None:
 		help="prey mode: camera frame → ball moving, s (default chase.sphero_prey.SPHERO_LAG_S)")
 	p.add_argument("--prey-set", action="append", default=[], metavar="FIELD=VALUE",
 		help="prey mode: policy override, e.g. tease_band_mm=250 or win_every=2,4 (repeatable)")
+	p.add_argument("--prey-still", action="store_true",
+		help="prey mode control: the ball is never driven (no calibration); ferret, contacts and pushes are still scored")
+	p.add_argument("--save-video", action="store_true",
+		help="prey mode: write video.mp4 into the run folder (tracking drawn on, t_s stamped; needs ffmpeg)")
 
 
 def _rig_options(a: argparse.Namespace) -> RigOptions:
@@ -177,7 +181,13 @@ def run_prey(a: argparse.Namespace, fp) -> dict:
 	opts = SessionOptions([], None, full_calibration=a.calibrate, battery_min_pct=a.battery_min, seed=a.seed,
 		cal_path=results / "sphero_calibration.json" if a.dry_run else None,
 		prompt=None if a.dry_run or a.no_prompt else input, no_lift=a.no_lift)
-	prey = PreyOptions(a.prey, base, a.prey_lag_s or SPHERO_LAG_S, _prey_overrides(a.prey_set))
+	import time
+
+	a.run_id = time.strftime("%Y%m%d-%H%M%S") + ("-dry" if a.dry_run else "")
+	run_dir = results / "sphero_prey" / a.run_id
+	run_dir.mkdir(parents=True, exist_ok=True)
+	prey = PreyOptions(a.prey, base, a.prey_lag_s or SPHERO_LAG_S, _prey_overrides(a.prey_set), drive=not a.prey_still,
+		video_path=run_dir / "video.mp4" if a.save_video else None)
 	res = PreySession(rig, opts, prey).run()
 	run_dir, m = save_prey_run(results, prey_run_info(a, res, rig, fp.label), res, rig)
 	_print_prey(res, m, run_dir)
@@ -198,13 +208,20 @@ def _print_prey(res, m: dict, run_dir: Path) -> None:
 		print(f"ABORTED: {res.abort}")
 	if not m.get("zones"):
 		return
-	c, z = m["catches"], m["zones"]
+	c, z = m["contacts"], m["zones"]
 	print(f"{m['run_s']} s, both tracked {m['both_tracked_s']} s (ferret seen {m['ferret_seen_share']:.0%}, "
 		f"ball seen {m['ball_seen_share']:.0%}), ball held {m['held_s']} s")
 	print("time at distance: " + ", ".join(f"{k} {v:.0%}" for k, v in z.items() if v is not None))
-	print(f"catches: {c['n']} ({c['per_min']}/min) — slow {c['slow']}, fast {c['fast']}, bumps {c['bumps']}, planned {c['planned']}")
+	if c:
+		print(f"contacts: {c['n']} ({c['per_min']}/min, {c['contact_s']} s in all, longest {c['longest_episode_s']} s) — "
+			f"catches {c['catches']}, touches {c['touches']}, bumps {c['bumps']}")
+		print(f"pushes: {c['push_bouts']} bouts, {c['push_s']} s, ball pushed {c['push_mm']} mm")
 	print(f"ferret chases: {m['chases']['n']} (reached the ball {m['chases']['reached_ball']})")
-	print("policy modes: " + ", ".join(f"{k} {v:.0%}" for k, v in m["modes"].items()))
+	if m["modes"]:
+		print("ball behaviour: " + ", ".join(f"{k} {v:.0%}" for k, v in m["modes"].items()))
+	v = (m.get("run") or {}).get("video")
+	if v:
+		print(f"video: {v.get('path')} ({v.get('frames')} frames, {v.get('dropped')} dropped){'; ' + v['error'] if v.get('error') else ''}")
 
 
 def _write_profile(prof, path: Path) -> None:

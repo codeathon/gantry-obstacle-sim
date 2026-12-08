@@ -2,8 +2,8 @@
 
 Engagement is ball ↔ ferret in arena mm, with the same fixed bands as prey_eval.engagement
 (contact < 150, play 150–450, near 450–750, far ≥ 750) so prey runs compare with the
-Sphero-as-ferret runs. Catches come from the session (the ball vanishing into the ferret
-or the gap closing), each with how fast the ball was rolling and how fast INTO the ferret.
+Sphero-as-ferret runs. Contacts come from the session (prey_eval.contact): each episode
+a catch (ball rolling when reached) or a touch, with push bouts, time and distance.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from prey_eval.engagement import CONTACT_MM, NEAR_MM, PLAY_MM
 from prey_eval.record import write_events
 
 MAX_GAP_S = 0.5
-SLOW_MM_S, BUMP_MM_S = 150.0, 100.0  # as simulation.adversary (fast contact, bump)
 CHASE_MM_S, CHASE_MIN_S = 100.0, 0.3
 
 
@@ -33,7 +32,7 @@ def prey_metrics(rows: list[dict], meta: dict) -> dict:
 	return {"run_s": round(span, 1), "both_tracked_s": round(tracked, 1),
 		"ferret_seen_share": _share(frames, "ferret_valid"), "ball_seen_share": _share(frames, "ball_valid"),
 		"held_s": round(_held_time(frames), 1), "zones": _zones(steps, tracked),
-		"catches": _catches(meta.get("catches", []), span), "chases": _chases(steps),
+		"contacts": meta.get("contacts") or {}, "chases": _chases(steps),
 		"modes": _modes(both), "policy": {k: meta.get(k) for k in ("safe_gap_mm", "capture_mm", "wins", "unplanned", "approaches")}}
 
 
@@ -51,15 +50,6 @@ def _zones(steps, total: float) -> dict:
 		g = a["gap_mm"]
 		t["contact" if g < CONTACT_MM else "play" if g < PLAY_MM else "near" if g < NEAR_MM else "far"] += dt
 	return {k: round(t[k] / total, 3) if total else None for k in ("contact", "play", "near", "far")}
-
-
-def _catches(cs: list[dict], span: float) -> dict:
-	n = len(cs)
-	return {"n": n, "per_min": round(60.0 * n / span, 2) if span else None,
-		"slow": sum(1 for c in cs if c["speed_mm_s"] <= SLOW_MM_S),
-		"fast": sum(1 for c in cs if c["speed_mm_s"] > SLOW_MM_S),
-		"bumps": sum(1 for c in cs if c["toward_mm_s"] > BUMP_MM_S),
-		"planned": sum(1 for c in cs if c["mode"] == "yield"), "list": cs}
 
 
 def _closing(a: dict, b: dict, dt: float) -> float:
@@ -113,8 +103,10 @@ _ORDER = ["t_s", "new_frame", "ball_valid", "ball_x", "ball_y", "ball_vx", "ball
 
 def prey_run_info(args, res, rig, profile_label: str) -> dict:
 	cal = res.calibration
-	return {"run_id": time.strftime("%Y%m%d-%H%M%S") + ("-dry" if rig.dry_run else ""),
+	rid = getattr(args, "run_id", None) or time.strftime("%Y%m%d-%H%M%S") + ("-dry" if rig.dry_run else "")
+	return {"run_id": rid,
 		"date": time.strftime("%Y-%m-%d %H:%M:%S"), "git": _git_commit(), "dry_run": int(rig.dry_run),
-		"mode": "prey", "age_band": profile_label, "sphero_name": getattr(rig.sphero, "name", ""),
+		"mode": "prey" if res.meta.get("drive", True) else "prey-still", "age_band": profile_label, "sphero_name": getattr(rig.sphero, "name", ""),
 		"sphero_max_speed_mm_s": round(cal.max_speed_mm_s, 1) if cal else "", "seconds": args.prey,
-		"lag_s": res.meta.get("lag_s"), "seed": args.seed, "abort": res.abort or "", "note": args.note}
+		"lag_s": res.meta.get("lag_s"), "seed": args.seed, "abort": res.abort or "", "note": args.note,
+		"overrides": list(getattr(args, "prey_set", []) or []), "video": res.meta.get("video")}

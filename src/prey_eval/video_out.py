@@ -1,0 +1,83 @@
+"""Save the run's camera frames as an MP4 with the tracking drawn on (--save-video).
+
+Why from the run itself: the prey run holds the overhead Basler, so pylon Viewer cannot
+record at the same time; a video written here has the same frames the tracker saw, each
+stamped with the session time (t_s in recording.csv) for a frame-exact cross-check.
+
+Encoding runs in a background thread through ffmpeg (libx264, -preset veryfast); the
+chase loop only hands over a half-size copy and never waits: when the writer falls
+behind, frames are dropped and counted rather than slowing the loop.
+"""
+
+from __future__ import annotations
+
+import queue
+import shutil
+import subprocess
+import threading
+from pathlib import Path
+
+
+class VideoSaver:
+	def __init__(self, path: Path, fps: float, width: int, height: int, scale: int = 2, max_queue: int = 400) -> None:
+		self.path, self.scale = Path(path), scale
+		# Why even: libx264 with yuv420p needs even sides; the odd row/column is cropped.
+		self.w, self.h = (width // scale) // 2 * 2, (height // scale) // 2 * 2
+		self.q: queue.Queue = queue.Queue(maxsize=max_queue)
+		self.dropped = self.written = 0
+		self.error: str | None = None
+		exe = shutil.which("ffmpeg")
+		if exe is None:
+			self.error, self.proc = "ffmpeg not found; no video saved", None
+			return
+		self.proc = subprocess.Popen([exe, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24",
+			"-s", f"{self.w}x{self.h}", "-r", f"{fps:.3f}", "-i", "-", "-c:v", "libx264", "-preset", "veryfast",
+			"-crf", "23", "-pix_fmt", "yuv420p", str(self.path)], stdin=subprocess.PIPE)
+		self.thread = threading.Thread(target=self._work, name="video-saver", daemon=True)
+		self.thread.start()
+
+	def put(self, pixels: bytes, width: int, height: int, ball_px, ferret_px, label: str, color=(0, 255, 255)) -> None:
+		"""ball_px / ferret_px: full-resolution pixel (x, y) or None."""
+		if self.proc is None:
+			return
+		import numpy as np
+
+		small = np.frombuffer(pixels, np.uint8).reshape(height, width)[:: self.scale, :: self.scale][: self.h, : self.w].copy()
+		try:
+			self.q.put_nowait((small, ball_px, ferret_px, label, color))
+		except queue.Full:
+			self.dropped += 1
+
+	def _work(self) -> None:
+		import cv2
+
+		while True:
+			item = self.q.get()
+			if item is None:
+				break
+			small, ball, fer, label, color = item
+			img = cv2.cvtColor(small, cv2.COLOR_GRAY2BGR)
+			s = self.scale
+			if fer is not None:
+				cv2.circle(img, (int(fer[0] / s), int(fer[1] / s)), 17, (0, 0, 255), 2)
+			if ball is not None:
+				cv2.circle(img, (int(ball[0] / s), int(ball[1] / s)), 15, (0, 220, 0), 2)
+			cv2.putText(img, label, (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+			try:
+				self.proc.stdin.write(img.tobytes())
+				self.written += 1
+			except (BrokenPipeError, OSError) as exc:
+				self.error = f"ffmpeg stopped: {exc}"
+				break
+
+	def close(self) -> dict:
+		if self.proc is None:
+			return {"path": None, "error": self.error}
+		self.q.put(None)
+		self.thread.join(timeout=60.0)
+		try:
+			self.proc.stdin.close()
+			self.proc.wait(timeout=60.0)
+		except Exception as exc:  # noqa: BLE001 — a failed video must not lose the run's data
+			self.error = self.error or repr(exc)
+		return {"path": str(self.path), "frames": self.written, "dropped": self.dropped, "error": self.error}
