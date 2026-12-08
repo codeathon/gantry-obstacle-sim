@@ -89,13 +89,35 @@ class VideoSaver:
 			cv2.polylines(img, [np.int32([(x / s, y / s) for x, y in trail])], False, (0, 220, 0), 1, cv2.LINE_AA)
 
 	def close(self) -> dict:
+		"""Finish the file. Never blocks for long. Why: when ffmpeg had died (Ctrl-C reached
+		it, before it ran in its own session) the writer thread had stopped, the queue was
+		full, and a blocking put of the end marker hung the run after the trial (8 Dec 2026)."""
 		if self.proc is None:
 			return {"path": None, "error": self.error}
-		self.q.put(None)
-		self.thread.join(timeout=60.0)
+		if self.thread.is_alive():
+			print(f"saving video ({self.q.qsize()} frames to write)…")
+		self._end_marker()
+		self.thread.join(timeout=30.0)
+		if self.thread.is_alive():
+			self.error = self.error or "video writer did not finish in 30 s; the file has what was written"
 		try:
 			self.proc.stdin.close()
-			self.proc.wait(timeout=60.0)
+			self.proc.wait(timeout=20.0)
 		except Exception as exc:  # noqa: BLE001 — a failed video must not lose the run's data
+			self.proc.kill()
 			self.error = self.error or repr(exc)
 		return {"path": str(self.path), "frames": self.written, "dropped": self.dropped, "error": self.error}
+
+	def _end_marker(self) -> None:
+		while True:
+			try:
+				self.q.put_nowait(None)
+				return
+			except queue.Full:
+				if not self.thread.is_alive():
+					return
+				try:
+					self.q.get_nowait()  # Why: drop the oldest frame rather than wait for room
+					self.dropped += 1
+				except queue.Empty:
+					pass
