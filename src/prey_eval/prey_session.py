@@ -54,10 +54,11 @@ class PreyOptions:
 	overrides: dict = field(default_factory=dict)
 	held_abort_s: float = 120.0  # Why long: a ferret may carry the ball off and keep it
 	drive: bool = True  # False (--prey-still): the ball is never driven; tracked and scored only
-	# True: motors off while the ferret is in contact, until it steps back (prey_eval.contact).
-	# False (--no-contact-pause): any contact counts as a catch — the ball holds still for the
-	# policy's caught_hold_s, then drives again even with the ferret beside it.
-	contact_pause: bool = True
+	# False (default since 9 Dec 2026, the rig owner's call): any contact counts as a catch —
+	# the ball holds still for the policy's caught_hold_s, then drives again even with the
+	# ferret beside it. True (--contact-pause): motors off while the ferret is in contact,
+	# until it steps back (prey_eval.contact).
+	contact_pause: bool = False
 	ball_test: bool = False  # --ball-test: no ferret; the ball drives a planned route (prey_eval.ball_test)
 	out_dir: object | None = None  # run folder (the ball test's map image goes here)
 	video_path: object | None = None  # --save-video: MP4 of the trial with the tracking drawn on

@@ -113,5 +113,5 @@ def prey_run_info(args, res, rig, profile_label: str) -> dict:
 		"sphero_max_speed_mm_s": round(cal.max_speed_mm_s, 1) if cal else "", "seconds": args.prey,
 		"lag_s": res.meta.get("lag_s"), "seed": args.seed, "abort": res.abort or "", "note": args.note,
 		"overrides": list(getattr(args, "prey_set", []) or []), "video": res.meta.get("video"),
-		"contact_pause": not getattr(args, "no_contact_pause", False),
+		"contact_pause": bool(getattr(args, "contact_pause", False)),
 		"camera_fps_reported": rig.meta.get("camera_fps_reported")}
