@@ -109,6 +109,11 @@ def _prey_args(p: argparse.ArgumentParser) -> None:
 	p.add_argument("--ball-test", action="store_true",
 		help="no ferret: the ball drives a planned route at 3 speeds; route + tracked path on video.mp4 and "
 			"ball_test_map.png; scores detection, jitter, speed, delays, distance from the route (implies --save-video)")
+	p.add_argument("--magnet-corner", default=None, choices=["br", "bl", "tr", "tl", "none"],
+		help="corner of the camera image where the gantry carriage (magnet) is parked; the ball keeps out of a "
+			"disc there. Default: config/sphero_keep_out.json (none there, or no file: no zone)")
+	p.add_argument("--keep-out-mm", type=float, default=None,
+		help="radius of that disc in mm (default: config/sphero_keep_out.json, else 150)")
 	p.add_argument("--save-video", action="store_true",
 		help="prey mode: write video.mp4 into the run folder (tracking drawn on, t_s stamped; needs ffmpeg)")
 
@@ -192,11 +197,29 @@ def run_prey(a: argparse.Namespace, fp) -> dict:
 	run_dir = results / "sphero_prey" / a.run_id
 	run_dir.mkdir(parents=True, exist_ok=True)
 	prey = PreyOptions(a.prey or 0.0, base, a.prey_lag_s or SPHERO_LAG_S, _prey_overrides(a.prey_set), drive=not a.prey_still,
-		video_path=run_dir / "video.mp4" if a.save_video or a.ball_test else None, ball_test=a.ball_test, out_dir=run_dir)
+		video_path=run_dir / "video.mp4" if a.save_video or a.ball_test else None, ball_test=a.ball_test, out_dir=run_dir,
+		**_keep_out(a))
 	res = PreySession(rig, opts, prey).run()
 	run_dir, m = save_prey_run(results, prey_run_info(a, res, rig, fp.label), res, rig)
 	_print_prey(res, m, run_dir)
 	return m
+
+
+KEEP_OUT_CONFIG = ROOT / "config" / "sphero_keep_out.json"
+
+
+def _keep_out(a: argparse.Namespace) -> dict:
+	"""Keep-out zone: the command line, else config/sphero_keep_out.json, else none.
+	Why a file: the zone is a fact about the rig (where the magnet is parked), so turning it
+	off once the magnet is gone is one edit there, not a flag on every trial command."""
+	cfg = {}
+	if KEEP_OUT_CONFIG.exists():
+		cfg = json.loads(KEEP_OUT_CONFIG.read_text())
+	corner = a.magnet_corner or cfg.get("magnet_corner") or "none"
+	radius = a.keep_out_mm or float(cfg.get("keep_out_mm", 150.0))
+	if corner != "none":
+		print(f"keep-out zone: {corner} corner, {radius:.0f} mm (gantry magnet; set 'none' in {KEEP_OUT_CONFIG.name} to remove)")
+	return {"keep_out_corner": None if corner == "none" else corner, "keep_out_mm": radius}
 
 
 def _prey_overrides(items: list[str]) -> dict:
