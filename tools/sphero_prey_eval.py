@@ -96,7 +96,7 @@ def _parse_set(items: list[str]) -> dict:
 			over[k] = v
 		elif k == "win_every":
 			over[k] = tuple(int(x) for x in v.split(","))
-		elif k == "orbit_hold_s":
+		elif "," in v:  # a range, e.g. orbit_hold_s=1,2 or provoke_dart_mm_s=600,2000
 			over[k] = tuple(float(x) for x in v.split(","))
 		else:
 			over[k] = float(v)
