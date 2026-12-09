@@ -329,3 +329,12 @@ def test_default_contact_is_counted_without_a_hold() -> None:
 	assert p.unplanned_catches + p.wins == 1
 	d = p(_frame(1.05, (100.0, 100.0), (600.0, 600.0)), None, 0, 0, None)
 	assert d.reason != "caught"
+
+
+def test_sphero_rules_are_loosened_and_gantry_kept() -> None:
+	"""Rig owner, 9 Dec 2026: the ball is harmless; drop what costs play (walls stay)."""
+	c = sphero_prey_config(_base(), 650.0, 600.0)
+	assert c.clearance == 120.0 and c.approach_gain_per_s == 2.0 and c.slow_mm_s == 200.0
+	assert c.cross_horizon_s == 0.3 and not c.give_way and c.turn_rate_deg_s == 720.0
+	g = _base()
+	assert g.give_way and g.slow_mm_s == 80.0 and g.clearance == g.capture_mm + 50.0

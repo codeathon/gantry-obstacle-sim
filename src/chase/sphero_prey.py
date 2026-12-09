@@ -51,6 +51,16 @@ PREY_DEFAULTS = {
 	# Why −50: give way (stop) once the best escape keeps less than 50 mm in hand, rather
 	# than dash on and be caught rolling.
 	"concede_mm": -50.0,
+	# Looser hard rules for the ball (rig owner, 9 Dec 2026: "the ball is fairly harmless …
+	# remove rules that cost engagement and play"). A 45 g Sphero cannot hurt the ferret the
+	# way the gantry toy could; in the phone-driven video the ferret played on through 10
+	# contacts where the ball rolled into it. Gantry defaults (chase.engage) are unchanged.
+	"clearance_mm": 120.0,  # was capture + 50 = 166–206 mm: closer before rules 1–2 bite
+	"approach_gain_per_s": 2.0,  # was 0.8: may close on the ferret 2 mm/s per mm of gap
+	"slow_mm_s": 200.0,  # was 80: speed allowed when the path would pass inside clearance
+	"cross_horizon_s": 0.3,  # was 0.6: look this far ahead for passing the ferret's path
+	"give_way": False,  # was on: never stop dead when a charge cannot be escaped
+	"turn_rate_deg_s": 720.0,  # was 120 (180 orbit): the ball's own spin limit, i.e. none
 }
 
 
@@ -65,7 +75,6 @@ PREY_DEFAULTS = {
 ORBIT_STYLE = {
 	"orbit_radius_mm": 260.0,
 	"lure_speed_mm_s": 250.0,  # human, ferret > 400 mm away: ball ~110–270 mm/s
-	"turn_rate_deg_s": 180.0,  # Why: 520 mm/s round a 260 mm circle needs ~115°/s
 }
 PREY_STYLES = ("orbit", "classic")
 

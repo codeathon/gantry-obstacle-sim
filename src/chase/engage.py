@@ -63,6 +63,7 @@ class EngageConfig:
 	evade_speed_mm_s: float = 1400.0
 	turn_rate_deg_s: float = 120.0  # above slow_mm_s the heading turns no faster than this
 	concede_mm: float = 60.0  # best escape still loses by this much → stop and let it win
+	give_way: bool = True  # False: never stop to concede; keep running (Sphero, 9 Dec 2026)
 	# Why two accelerations (4 Dec 2026): the toy moves gently unless a ferret close by is
 	# coming at it — only then does it use the gantry's full acceleration to get away.
 	gentle_accel_mm_s2: float = 800.0
@@ -407,7 +408,7 @@ class EngagePolicy:
 		# Why not right after a catch: there the ferret is on the toy and holds it; the
 		# toy must slip away, or it concedes again and again and never leaves contact.
 		incoming = s.gap_now > 1.5 * c.capture_mm and s.t > self._hold_until + 2.0
-		if self.mode == "evade" and incoming and self._best_worst < -c.concede_mm:
+		if c.give_way and self.mode == "evade" and incoming and self._best_worst < -c.concede_mm:
 			# Why: no move escapes the lunge; a dash would only end in contact at speed.
 			# Slow to a stop instead, the same as a planned win (4 Dec 2026 rules).
 			self.mode = "concede"
