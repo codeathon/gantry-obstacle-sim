@@ -8,6 +8,7 @@ from chase.sphero_prey. One row per setting: every age band Ã— ferret strategy Ã
 	python3 tools/sphero_prey_eval.py                       # the defaults in chase.sphero_prey
 	python3 tools/sphero_prey_eval.py --sweep               # the tuning grid
 	python3 tools/sphero_prey_eval.py --set tease_band_mm=250 --set win_every=2,4
+	python3 tools/sphero_prey_eval.py --set style=classic   # the 8 Dec play modes
 
 Columns
 	catch/min   all catches per minute (failed escapes + planned wins)
@@ -91,7 +92,14 @@ def _parse_set(items: list[str]) -> dict:
 	over = {}
 	for it in items:
 		k, v = it.split("=", 1)
-		over[k] = tuple(int(x) for x in v.split(",")) if k == "win_every" else float(v)
+		if k == "style":
+			over[k] = v
+		elif k == "win_every":
+			over[k] = tuple(int(x) for x in v.split(","))
+		elif k == "orbit_hold_s":
+			over[k] = tuple(float(x) for x in v.split(","))
+		else:
+			over[k] = float(v)
 	return over
 
 

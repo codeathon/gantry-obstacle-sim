@@ -80,6 +80,19 @@ class EngageConfig:
 	# Play: orbit 3 : freeze this. Why settable: a Sphero is slow to start rolling again
 	# after a freeze (0.3–0.45 s lag, ~0.6 m/s²), so for it the stop costs the next escape.
 	freeze_weight: float = 1.0
+	# Orbit style (9 Dec 2026, from a phone-driven Sphero video the ferret chased hard): None
+	# = the classic modes above. Set → near the ferret the toy circles it at this centroid
+	# gap, at the ferret's own speed + orbit_extra, between orbit_min and orbit_max; it
+	# runs when the ferret comes at it, and comes closer slowly when it is far. The hard
+	# rules (_safe) still apply to every command.
+	orbit_radius_mm: float | None = None
+	orbit_extra_mm_s: float = 150.0
+	orbit_min_mm_s: float = 200.0
+	orbit_max_mm_s: float = 560.0
+	orbit_gain_per_s: float = 2.0  # radial correction toward the circle, per mm off it
+	orbit_hold_s: tuple[float, float] = (1.5, 4.0)  # keep one circling direction this long
+	orbit_wall_mm: float = 120.0
+	orbit_slow_band_mm: float = 0.0  # within clearance + this, slow toward slow_mm_s (0 = off)  # flip direction when the path ahead comes this close to a wall
 	seed: int | None = None
 
 	@property
@@ -277,6 +290,8 @@ class EngagePolicy:
 		# yield clock each time so it never timed out.
 		if self.mode == "yield" and s.t - getattr(self, "_yield_since", s.t) < c.yield_max_s:
 			return "yield"
+		if c.orbit_radius_mm is not None and not (self.approaches >= self.next_win and s.gap < play_zone + c.lure_beyond_mm):
+			return self._orbit_mode(s)
 		if self.approaches >= self.next_win and s.gap < play_zone + c.lure_beyond_mm:
 			# Why a time limit: a pursuer that trails instead of striking (the Sphero's
 			# follow variant) never takes the win, and the toy yielded for 89% of a run.
@@ -295,6 +310,18 @@ class EngagePolicy:
 		if self._room_away(s.px, s.py, s.fx, s.fy, box) < self.escape_room:
 			return "recover"
 		return "tease"
+
+	def _orbit_mode(self, s: _Scene) -> str:
+		"""Orbit style: evade a ferret coming fast, lure one that is far, else circle it.
+		Why these thresholds: in the phone-driven video the ball circled at ~260 mm and ran
+		(away at ~330 mm/s) when the ferret closed at > 300 mm/s from ~300 mm."""
+		c = self.cfg
+		r = c.orbit_radius_mm
+		if s.closing >= c.urgent_closing_mm_s and s.gap < r + c.tease_band_mm:
+			return "evade"
+		if s.gap > r + c.lure_beyond_mm:
+			return "lure"
+		return "orbit"
 
 	def _stop_mm(self, s: _Scene) -> float:
 		"""Distance the toy covers toward the ferret while cancelling its current drift
@@ -361,6 +388,8 @@ class EngagePolicy:
 			return 0.0, 0.0
 		if self.mode == "yield":
 			return self._yield(s, box)
+		if self.mode in ("orbit", "lure") and c.orbit_radius_mm is not None:
+			return self._circle(s, box)
 		self._update_play(s.t)
 		cap = {"evade": min(c.evade_speed_mm_s, c.gantry_speed_mm_s), "recover": c.tease_speed_mm_s,
 			"tease": c.tease_speed_mm_s, "lure": c.lure_speed_mm_s}[self.mode]
@@ -392,6 +421,44 @@ class EngagePolicy:
 		if self._last_mode == self.mode and last_sc >= best_sc - keep and s.t > self._play_switched + 1e-9:
 			return last_v
 		return best_v
+
+	def _circle(self, s: _Scene, box: ArenaBounds) -> tuple[float, float]:
+		"""Circle the ferret at orbit_radius_mm (lure: head for the circle at lure speed).
+		Why speed follows the ferret: in the phone video the ball ran ~130 mm/s with the
+		ferret idle, ~280 / 460 / 570 mm/s with it at 100–250 / 250–500 / > 500 mm/s."""
+		c = self.cfg
+		ux, uy = s.px - s.fx, s.py - s.fy
+		g = math.hypot(ux, uy) or 1.0
+		ux, uy = ux / g, uy / g
+		if self.mode == "lure":
+			speed = c.lure_speed_mm_s
+		else:
+			fsp = math.hypot(s.fvx, s.fvy)
+			speed = min(max(fsp + c.orbit_extra_mm_s, c.orbit_min_mm_s), c.orbit_max_mm_s, c.gantry_speed_mm_s)
+			# Why: a ferret this close gets the ball slow (rig owner, 4 Dec 2026: catches
+			# only on a slowed toy); the speed falls off over orbit_slow_band_mm.
+			near = (g - c.clearance) / max(c.orbit_slow_band_mm, 1.0)
+			speed = max(min(speed, c.slow_mm_s + (speed - c.slow_mm_s) * max(near, 0.0)), 0.0)
+		d = self._orbit_dir(s, box, ux, uy, speed)
+		radial = max(-speed, min(speed, c.orbit_gain_per_s * (c.orbit_radius_mm - g)))  # + = outward
+		vx, vy = -uy * d * speed + ux * radial, ux * d * speed + uy * radial
+		n = math.hypot(vx, vy) or 1.0
+		return vx * speed / n, vy * speed / n
+
+	def _orbit_dir(self, s: _Scene, box: ArenaBounds, ux: float, uy: float, speed: float) -> int:
+		"""Circling direction (+1/−1): held for orbit_hold_s, flipped early at a wall.
+		Why: the human driver kept one direction ~1–3 s and reversed at walls (zig-zag)."""
+		c = self.cfg
+		if s.t >= getattr(self, "_orbit_until", -1.0):
+			self._orbit = self.rng.choice((-1, 1))
+			self._orbit_until = s.t + self.rng.uniform(*c.orbit_hold_s)
+		look = max(speed, 200.0) * 0.6
+		ax, ay = s.px - uy * self._orbit * look, s.py + ux * self._orbit * look
+		if _room(ax, ay, box) < c.orbit_wall_mm and _room(s.px + uy * self._orbit * look,
+				s.py - ux * self._orbit * look, box) > _room(ax, ay, box):
+			self._orbit = -self._orbit
+			self._orbit_until = s.t + self.rng.uniform(*c.orbit_hold_s)
+		return self._orbit
 
 	def _yield(self, s: _Scene, box: ArenaBounds) -> tuple[float, float]:
 		# Why: a planned win is the toy slowing down and letting the ferret have it —

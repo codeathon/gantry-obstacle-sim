@@ -104,6 +104,9 @@ def _prey_args(p: argparse.ArgumentParser) -> None:
 		help="prey mode: camera frame → ball moving, s (default chase.sphero_prey.SPHERO_LAG_S)")
 	p.add_argument("--prey-set", action="append", default=[], metavar="FIELD=VALUE",
 		help="prey mode: policy override, e.g. tease_band_mm=250 or win_every=2,4 (repeatable)")
+	p.add_argument("--prey-style", choices=("orbit", "classic"), default="orbit",
+		help="prey mode: 'orbit' (default) circles the ferret at ~260 mm at its speed + 150 mm/s (200–560), "
+			"copied from the phone-driven video of 9 Dec 2026; 'classic' is the 8 Dec play modes")
 	p.add_argument("--prey-still", action="store_true",
 		help="prey mode control: the ball is never driven (no calibration); ferret, contacts and pushes are still scored")
 	p.add_argument("--ball-test", action="store_true",
@@ -195,7 +198,7 @@ def run_prey(a: argparse.Namespace, fp) -> dict:
 	a.run_id = time.strftime("%Y%m%d-%H%M%S") + ("-dry" if a.dry_run else "")
 	run_dir = results / "sphero_prey" / a.run_id
 	run_dir.mkdir(parents=True, exist_ok=True)
-	prey = PreyOptions(a.prey or 0.0, base, a.prey_lag_s or SPHERO_LAG_S, _prey_overrides(a.prey_set), drive=not a.prey_still,
+	prey = PreyOptions(a.prey or 0.0, base, a.prey_lag_s or SPHERO_LAG_S, {"style": a.prey_style, **_prey_overrides(a.prey_set)}, drive=not a.prey_still,
 		video_path=run_dir / "video.mp4" if a.save_video or a.ball_test else None, ball_test=a.ball_test, out_dir=run_dir,
 		contact_pause=a.contact_pause)
 	res = PreySession(rig, opts, prey).run()
@@ -208,7 +211,12 @@ def _prey_overrides(items: list[str]) -> dict:
 	out = {}
 	for it in items:
 		k, v = it.split("=", 1)
-		out[k] = tuple(int(x) for x in v.split(",")) if k == "win_every" else float(v)
+		if k == "win_every":
+			out[k] = tuple(int(x) for x in v.split(","))
+		elif k == "orbit_hold_s":
+			out[k] = tuple(float(x) for x in v.split(","))
+		else:
+			out[k] = float(v)
 	return out
 
 

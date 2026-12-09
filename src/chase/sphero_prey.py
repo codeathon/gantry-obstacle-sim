@@ -53,10 +53,31 @@ PREY_DEFAULTS = {
 }
 
 
+# Orbit style (9 Dec 2026): copied from a video of the rig owner driving the Sphero from
+# the phone app, which the ferret chased far more than our classic modes. In that video
+# (193 s, tracked at 25 fps): the ball sat at a median 291 mm from the ferret (centroids),
+# circled it at ~260 mm and ~520 mm/s for 24% of the time, and the ferret was chasing in
+# 65% of the circling frames against 33% in straight runs. Ball speed followed the ferret's
+# (+~150 mm/s, up to ~570). Turning: median 111°/s, p75 177°/s at > 200 mm/s.
+# What is NOT copied: the human rolled the ball into the ferret on 10 of 23 contacts; here
+# the hard rules (chase.engage._safe) still stop any move at or across the ferret at speed.
+ORBIT_STYLE = {
+	"orbit_radius_mm": 260.0,
+	"lure_speed_mm_s": 250.0,  # human, ferret > 400 mm away: ball ~110–270 mm/s
+	"turn_rate_deg_s": 180.0,  # Why: 520 mm/s round a 260 mm circle needs ~115°/s
+}
+PREY_STYLES = ("orbit", "classic")
+
+
 def sphero_prey_config(base: EngageConfig, max_speed_mm_s: float, max_accel_mm_s2: float,
-		lag_s: float = SPHERO_LAG_S, **overrides) -> EngageConfig:
-	"""base: the ferret's numbers (profile, age band). Returns it with the ball as the toy."""
+		lag_s: float = SPHERO_LAG_S, style: str = "orbit", **overrides) -> EngageConfig:
+	"""base: the ferret's numbers (profile, age band). Returns it with the ball as the toy.
+	style: 'orbit' (default since 9 Dec 2026) or 'classic' (the 8 Dec play modes)."""
+	if style not in PREY_STYLES:
+		raise ValueError(f"style must be one of {PREY_STYLES}")
 	kw = dict(PREY_DEFAULTS)
+	if style == "orbit":
+		kw.update(ORBIT_STYLE)
 	kw.update(overrides)
 	kw["tease_speed_mm_s"] = min(kw["tease_speed_mm_s"], max_speed_mm_s)
 	kw["lure_speed_mm_s"] = min(kw["lure_speed_mm_s"], max_speed_mm_s)

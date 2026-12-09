@@ -114,4 +114,5 @@ def prey_run_info(args, res, rig, profile_label: str) -> dict:
 		"lag_s": res.meta.get("lag_s"), "seed": args.seed, "abort": res.abort or "", "note": args.note,
 		"overrides": list(getattr(args, "prey_set", []) or []), "video": res.meta.get("video"),
 		"contact_pause": bool(getattr(args, "contact_pause", False)),
+		"prey_style": getattr(args, "prey_style", "orbit"),
 		"camera_fps_reported": rig.meta.get("camera_fps_reported")}

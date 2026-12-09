@@ -267,3 +267,55 @@ def test_contact_pause_can_be_switched_off(tmp_path, pause) -> None:
 	driven = [r for r in in_contact if r.get("mode") not in ("", None)]
 	# With the pause the policy is never asked during contact; without it, it is.
 	assert (len(driven) == 0) == pause
+
+
+# ---- orbit style (9 Dec 2026, copied from the phone-driven video)
+
+def _orbit_policy(**kw) -> EngagePolicy:
+	p = EngagePolicy(replace(sphero_prey_config(_base(), 650.0, 600.0, **kw), seed=3))
+	p.mode = "orbit"
+	return p
+
+
+def _sc(px, py, fx, fy, fvx=0.0, fvy=0.0, t=1.0):
+	from chase.engage import _Scene
+
+	g = math.hypot(px - fx, py - fy)
+	return _Scene(t, px, py, 0.0, 0.0, fx, fy, fvx, fvy, g, g, 0.0)
+
+
+def test_orbit_is_the_default_and_classic_is_kept() -> None:
+	assert sphero_prey_config(_base(), 650.0, 600.0).orbit_radius_mm == 260.0
+	assert sphero_prey_config(_base(), 650.0, 600.0, style="classic").orbit_radius_mm is None
+	with pytest.raises(ValueError):
+		sphero_prey_config(_base(), 650.0, 600.0, style="loops")
+
+
+def test_orbit_circles_the_ferret_at_its_speed() -> None:
+	from chase.bounds import ArenaBounds
+
+	box = ArenaBounds(0.0, 1000.0, 0.0, 1000.0)
+	p = _orbit_policy()
+	# On the circle with the ferret idle: sideways, at the slowest orbit speed.
+	vx, vy = p._circle(_sc(760.0, 500.0, 500.0, 500.0), box)
+	assert abs(vx) < 1.0 and math.hypot(vx, vy) == pytest.approx(200.0)
+	# Ferret at 300 mm/s → ball at 300 + 150; at 600 mm/s → capped at 560.
+	assert math.hypot(*p._circle(_sc(760.0, 500.0, 500.0, 500.0, 0.0, 300.0), box)) == pytest.approx(450.0)
+	assert math.hypot(*p._circle(_sc(760.0, 500.0, 500.0, 500.0, 0.0, 600.0), box)) == pytest.approx(560.0)
+	# Inside the circle it moves outward as well as round.
+	vx, _ = p._circle(_sc(650.0, 500.0, 500.0, 500.0), box)
+	assert vx > 50.0
+
+
+def test_orbit_turns_back_before_a_wall() -> None:
+	from chase.bounds import ArenaBounds
+
+	box = ArenaBounds(0.0, 1000.0, 0.0, 1000.0)
+	p = _orbit_policy()
+	s = _sc(900.0, 950.0, 900.0, 690.0)  # ball between the ferret and the top wall
+	p._orbit, p._orbit_until = 1, 99.0
+	d0 = p._orbit_dir(s, box, 0.0, 1.0, 400.0)
+	p._orbit, p._orbit_until = -1, 99.0
+	d1 = p._orbit_dir(s, box, 0.0, 1.0, 400.0)
+	# +1 rolls toward −x (open floor) and is kept; −1 rolls into the right wall and flips.
+	assert d0 == d1 == 1
