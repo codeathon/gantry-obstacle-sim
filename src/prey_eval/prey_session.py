@@ -54,6 +54,10 @@ class PreyOptions:
 	overrides: dict = field(default_factory=dict)
 	held_abort_s: float = 120.0  # Why long: a ferret may carry the ball off and keep it
 	drive: bool = True  # False (--prey-still): the ball is never driven; tracked and scored only
+	# True: motors off while the ferret is in contact, until it steps back (prey_eval.contact).
+	# False (--no-contact-pause): any contact counts as a catch — the ball holds still for the
+	# policy's caught_hold_s, then drives again even with the ferret beside it.
+	contact_pause: bool = True
 	ball_test: bool = False  # --ball-test: no ferret; the ball drives a planned route (prey_eval.ball_test)
 	out_dir: object | None = None  # run folder (the ball test's map image goes here)
 	video_path: object | None = None  # --save-video: MP4 of the trial with the tracking drawn on
@@ -220,7 +224,7 @@ class PreySession:
 			self._contact_step(tk, held)
 			if tk.me is not None and self.p.drive:
 				self.cmd.observe(tk.t, *_vel(self._ball_hist), self.p.lag_s)
-		passive = not self.p.drive or self.contact.current is not None
+		passive = not self.p.drive or (self.p.contact_pause and self.contact.current is not None)
 		if not passive and tk.me is not None and self._ferret_gap(tk.me) > 300.0 and self.stuck.update(tk.t, tk.me, self._cmd_mm_s):
 			self._stalled(tk)
 		if passive or held:
@@ -283,7 +287,9 @@ class PreySession:
 		if ev == "contact_start":
 			ep = self.contact.current
 			self.rig.sphero.set_led(255, 0, 0)  # Why: red while in contact, for the videos
-			if ep.kind == "catch" and self.policy is not None:
+			# Why every contact without the pause: the policy's catch hold is then the only
+			# thing that keeps the ball still under the ferret.
+			if self.policy is not None and (ep.kind == "catch" or not self.p.contact_pause):
 				self.policy.caught(tk.t)
 			self.event("session", "contact_start", contact=ep.kind, ball_speed_mm_s=round(ep.ball_speed, 1),
 				toward_mm_s=round(ep.toward, 1), mode=self.policy.mode if self.policy else "still")

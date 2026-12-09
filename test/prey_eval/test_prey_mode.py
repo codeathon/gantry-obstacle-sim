@@ -245,3 +245,25 @@ def test_ball_test_dry_run_drives_the_route_and_scores_it(tmp_path) -> None:
 	args = argparse.Namespace(prey=0.0, seed=5, note="")
 	_, m = save_prey_run(tmp_path, prey_run_info(args, res, rig, fp.label), res, rig)
 	assert m["ball_test"]["legs"]
+
+
+@pytest.mark.parametrize("pause", [True, False])
+def test_contact_pause_can_be_switched_off(tmp_path, pause) -> None:
+	from prey_eval.prey_rig import build_prey_dry_rig
+	from prey_eval.prey_session import PreyOptions, PreySession
+	from prey_eval.rig import RigOptions
+	from prey_eval.session import SessionOptions
+
+	fp = load_profile(age_pnd=43)
+	fm = FerretModel(fp.max_speed_mm_s, fp.peak_speed_mm_s, fp.max_accel_mm_s2, fp.lunge_distance_mm,
+		fp.capture_radius_mm, bout_s=fp.engagement_bout_s, rest_s=fp.engagement_rest_s)
+	rig = build_prey_dry_rig(RigOptions(dry_run=True, render_width_px=400, fps=100.0, seed=4), fm)
+	opts = SessionOptions([], None, cal_levels=(60, 200), cal_path=tmp_path / "cal.json", seed=4, tick_s=0.002)
+	base = replace(_base(), capture_mm=fp.capture_radius_mm, lunge_mm=fp.lunge_distance_mm)
+	s = PreySession(rig, opts, PreyOptions(15.0, base, contact_pause=pause))
+	res = s.run()
+	assert res.abort is None, res.abort
+	in_contact = [r for r in res.rows if r.get("contact") == 1 and r.get("new_frame")]
+	driven = [r for r in in_contact if r.get("mode") not in ("", None)]
+	# With the pause the policy is never asked during contact; without it, it is.
+	assert (len(driven) == 0) == pause
