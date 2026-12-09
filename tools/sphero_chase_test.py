@@ -114,7 +114,7 @@ def _prey_args(p: argparse.ArgumentParser) -> None:
 			"ball_test_map.png; scores detection, jitter, speed, delays, distance from the route (implies --save-video)")
 	p.add_argument("--contact-pause", action="store_true",
 		help="prey mode: motors off while the ferret touches the ball, until it steps back 1.5 s. Default off: "
-			"after any contact the ball holds still for caught_hold_s (3 s), then the chase takes over again")
+			"any contact is counted and the ball carries on (no hold; --prey-set caught_hold_s=3 for a 3 s hold)")
 	p.add_argument("--no-contact-pause", action="store_true", help=argparse.SUPPRESS)  # Why: the default now; kept so old commands run
 	p.add_argument("--save-video", action="store_true",
 		help="prey mode: write video.mp4 into the run folder (tracking drawn on, t_s stamped; needs ffmpeg)")

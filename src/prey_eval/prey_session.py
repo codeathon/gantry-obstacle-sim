@@ -55,7 +55,8 @@ class PreyOptions:
 	held_abort_s: float = 120.0  # Why long: a ferret may carry the ball off and keep it
 	drive: bool = True  # False (--prey-still): the ball is never driven; tracked and scored only
 	# False (default since 9 Dec 2026, the rig owner's call): any contact counts as a catch —
-	# the ball holds still for the policy's caught_hold_s, then drives again even with the
+	# the ball holds still for the policy's caught_hold_s (0 s by default since 9 Dec 2026:
+	# no wait at all), then drives again even with the
 	# ferret beside it. True (--contact-pause): motors off while the ferret is in contact,
 	# until it steps back (prey_eval.contact).
 	contact_pause: bool = False

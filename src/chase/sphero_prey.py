@@ -44,9 +44,10 @@ PREY_DEFAULTS = {
 	# Why 0.8: the ball takes ~0.35 s to react and ~1 s to stop from top speed, so it may
 	# close on the ferret only slowly (1.5 gave 16 bumps against a P43 kit).
 	"approach_gain_per_s": 0.8,
-	# Why 3 s: roughly how long a ferret holds what it caught (simulation.adversary); a ball
-	# that tries to roll out from under it sooner just spins against the animal.
-	"caught_hold_s": 3.0,
+	# Why 0 (rig owner, 9 Dec 2026: "Don't wait on contact at all"): a contact is counted and
+	# the ball carries on with what it was doing. Was 3 s (how long a ferret holds what it
+	# caught). The hard rules still stop any move at or across the ferret at speed.
+	"caught_hold_s": 0.0,
 	# Why −50: give way (stop) once the best escape keeps less than 50 mm in hand, rather
 	# than dash on and be caught rolling.
 	"concede_mm": -50.0,

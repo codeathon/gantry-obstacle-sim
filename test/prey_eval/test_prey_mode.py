@@ -66,7 +66,7 @@ def _frame(t: float, ferret: tuple, ball: tuple) -> TrackingFrame:
 
 
 def test_external_catch_holds_the_toy_still() -> None:
-	p = EngagePolicy(replace(sphero_prey_config(_base(), 600.0, 600.0), seed=1))
+	p = EngagePolicy(replace(sphero_prey_config(_base(), 600.0, 600.0, caught_hold_s=3.0), seed=1))
 	p(_frame(1.0, (100.0, 100.0), (600.0, 600.0)), None, 0, 0, None)
 	p.caught(1.0)
 	p.caught(1.1)  # the same catch, reported twice
@@ -319,3 +319,13 @@ def test_orbit_turns_back_before_a_wall() -> None:
 	d1 = p._orbit_dir(s, box, 0.0, 1.0, 400.0)
 	# +1 rolls toward −x (open floor) and is kept; −1 rolls into the right wall and flips.
 	assert d0 == d1 == 1
+
+
+def test_default_contact_is_counted_without_a_hold() -> None:
+	"""Rig owner, 9 Dec 2026: count the contact and carry on — no wait."""
+	p = EngagePolicy(replace(sphero_prey_config(_base(), 600.0, 600.0), seed=1))
+	p(_frame(1.0, (100.0, 100.0), (600.0, 600.0)), None, 0, 0, None)
+	p.caught(1.0)
+	assert p.unplanned_catches + p.wins == 1
+	d = p(_frame(1.05, (100.0, 100.0), (600.0, 600.0)), None, 0, 0, None)
+	assert d.reason != "caught"
