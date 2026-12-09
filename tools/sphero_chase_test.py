@@ -112,6 +112,8 @@ def _prey_args(p: argparse.ArgumentParser) -> None:
 	p.add_argument("--ball-test", action="store_true",
 		help="no ferret: the ball drives a planned route at 3 speeds; route + tracked path on video.mp4 and "
 			"ball_test_map.png; scores detection, jitter, speed, delays, distance from the route (implies --save-video)")
+	p.add_argument("--held-stop", action="store_true",
+		help="prey mode: motors off while the ball is hidden against the ferret (default: short pushes away from it)")
 	p.add_argument("--contact-pause", action="store_true",
 		help="prey mode: motors off while the ferret touches the ball, until it steps back 1.5 s. Default off: "
 			"any contact is counted and the ball carries on (no hold; --prey-set caught_hold_s=3 for a 3 s hold)")
@@ -200,7 +202,7 @@ def run_prey(a: argparse.Namespace, fp) -> dict:
 	run_dir.mkdir(parents=True, exist_ok=True)
 	prey = PreyOptions(a.prey or 0.0, base, a.prey_lag_s or SPHERO_LAG_S, {"style": a.prey_style, **_prey_overrides(a.prey_set)}, drive=not a.prey_still,
 		video_path=run_dir / "video.mp4" if a.save_video or a.ball_test else None, ball_test=a.ball_test, out_dir=run_dir,
-		contact_pause=a.contact_pause)
+		contact_pause=a.contact_pause, held_nudge=not a.held_stop)
 	res = PreySession(rig, opts, prey).run()
 	run_dir, m = save_prey_run(results, prey_run_info(a, res, rig, fp.label), res, rig)
 	_print_prey(res, m, run_dir)

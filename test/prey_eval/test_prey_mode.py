@@ -146,7 +146,9 @@ def test_prey_dry_run_end_to_end(tmp_path) -> None:
 	args = argparse.Namespace(prey=12.0, seed=4, note="")
 	run_dir, m = save_prey_run(tmp_path, prey_run_info(args, res, rig, fp.label), res, rig)
 	assert (run_dir / "recording.csv").exists() and json.loads((run_dir / "summary.json").read_text())["zones"]
-	assert m["contacts"]["bumps"] == 0 and m["contacts"]["n"] >= 1
+	# Why no "bumps == 0" (9 Dec 2026): the rig owner dropped that rule for the Sphero
+	# (harmless ball; provoke comes to the nose and the ball pushes free when held).
+	assert m["contacts"]["n"] >= 1 and m["contacts"]["bumps"] <= m["contacts"]["n"]
 	assert m["ferret_seen_share"] > 0.9
 
 

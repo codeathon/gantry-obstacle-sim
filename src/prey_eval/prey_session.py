@@ -42,6 +42,8 @@ MAX_BALL_MM_S = 1500.0  # faster than any Sphero rolls (Mini 1 m/s spec)
 HIDDEN_HOLD_S = 5.0  # after the ball vanishes, look for it only near where it was this long
 VEL_WINDOW_S = 0.1
 SYNC_FLASHES = 3
+HELD_NUDGE_MM_S = 350.0  # push away from the ferret while the ball is hidden against it
+HELD_ON_S, HELD_BURST_S, HELD_TURN_DEG = 0.4, 0.6, 50.0
 TRIM_KEEP_SAMPLES = 400  # ~2 s of straight rolling at 200 fps
 NO_LIFT_SPOTS, NO_LIFT_UNITS, NO_LIFT_HOP_S = 7, 70, 0.5
 
@@ -60,6 +62,10 @@ class PreyOptions:
 	# ferret beside it. True (--contact-pause): motors off while the ferret is in contact,
 	# until it steps back (prey_eval.contact).
 	contact_pause: bool = False
+	# True (default since 9 Dec 2026): ball hidden against the ferret → short pushes away from
+	# it instead of motors off. Why: in the earlier trials the ball sat dead after a touch and
+	# play stopped (rig owner). False (--held-stop): motors off until the ball is seen again.
+	held_nudge: bool = True
 	ball_test: bool = False  # --ball-test: no ferret; the ball drives a planned route (prey_eval.ball_test)
 	out_dir: object | None = None  # run folder (the ball test's map image goes here)
 	video_path: object | None = None  # --save-video: MP4 of the trial with the tracking drawn on
@@ -229,8 +235,10 @@ class PreySession:
 		passive = not self.p.drive or (self.p.contact_pause and self.contact.current is not None)
 		if not passive and tk.me is not None and self._ferret_gap(tk.me) > 300.0 and self.stuck.update(tk.t, tk.me, self._cmd_mm_s):
 			self._stalled(tk)
-		if passive or held:
+		if passive or (held and not self.p.held_nudge):
 			sent = self._stop(tk.t)
+		elif held:
+			sent = self._held_nudge(tk.t)
 		elif tk.me is None:
 			sent = self._lost(tk)
 		elif self.wall_learn.backing_off(tk.t):
@@ -271,6 +279,22 @@ class PreySession:
 		if held and t - self.held_since > self.p.held_abort_s:
 			raise Abort(f"ball held or hidden next to the ferret for {self.p.held_abort_s:.0f} s")
 		return held
+
+	def _held_nudge(self, t: float):
+		"""Ball hidden against the ferret: push away from the ferret in bursts (0.4 s on,
+		0.2 s off), turning 50° each burst. Why turn: under or beside the animal, straight
+		away may be blocked; why bursts: a ball spinning flat out against the ferret goes nowhere."""
+		since = t - self.held_since
+		k = int(since / HELD_BURST_S)
+		if since - k * HELD_BURST_S > HELD_ON_S:
+			return self._stop(t)
+		if getattr(self, "_held_burst", None) == (self.held_since, k):
+			return None
+		self._held_burst = (self.held_since, k)
+		f, b = self._ferret, self._me
+		away = math.degrees(math.atan2(b[1] - f.y_mm, b[0] - f.x_mm))
+		turn = HELD_TURN_DEG * ((k + 1) // 2) * (1 if k % 2 else -1)
+		return self._drive(t, away + turn, HELD_NUDGE_MM_S)
 
 	def _lost(self, tk: Tick):
 		sent, ev = self.lost.lost(tk.t, self._me, FAR, False)
