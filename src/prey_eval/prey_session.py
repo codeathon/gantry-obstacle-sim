@@ -33,7 +33,6 @@ from prey_eval.video_out import VideoSaver
 from sphero.command import Commander
 from sphero.protocol import caps_for
 from sphero.wall_learn import WallLearner
-from sphero.keep_out import corner_keep_out
 from sphero.walls import inset
 from vision.tracking_frame import TrackingFrame, TrackingQuality, TrackState, TrialPhase
 
@@ -57,8 +56,6 @@ class PreyOptions:
 	drive: bool = True  # False (--prey-still): the ball is never driven; tracked and scored only
 	ball_test: bool = False  # --ball-test: no ferret; the ball drives a planned route (prey_eval.ball_test)
 	out_dir: object | None = None  # run folder (the ball test's map image goes here)
-	keep_out_corner: str | None = None  # the gantry magnet's corner (sphero.keep_out); None: no zone
-	keep_out_mm: float = 150.0
 	video_path: object | None = None  # --save-video: MP4 of the trial with the tracking drawn on
 
 
@@ -109,14 +106,12 @@ class PreySession:
 		r.sphero.set_led(255, 255, 255)  # Why: brightest against the stripes (sphero.check)
 		self.caps = getattr(r.sim_sphero, "caps", None) or caps_for(r.sphero.model)
 		self.walls = inset(r.walls, self.caps.diameter_mm / 2)
-		self.keep_out = corner_keep_out(self.walls, self.p.keep_out_corner, self.p.keep_out_mm)
 		pipe = r.pipeline
 		self.tracker = SceneTracker(pipe.px_to_mm, pipe.mm_to_px, r.meta["gsd_mm_per_px"], self.caps.diameter_mm)
 		self.tracker.hold_prior_s = HIDDEN_HOLD_S
 		self.t0 = r.now()
 		self.event("session", "connected", model=r.sphero.model, name=r.sphero.name,
-			battery=r.sphero.battery_pct(), walls=[round(v, 1) for v in self.walls],
-			keep_out=[round(v, 1) for v in (self.keep_out.x, self.keep_out.y, self.keep_out.r)] if self.keep_out else None)
+			battery=r.sphero.battery_pct(), walls=[round(v, 1) for v in self.walls])
 		self._battery_ok()
 
 	def _prompt(self, text: str) -> None:
@@ -215,8 +210,6 @@ class PreySession:
 	def _start_video(self) -> None:
 		# Why on the first frame: the writer needs the frame size, which only the camera knows.
 		self._video_wanted = self.p.video_path is not None
-		if self.keep_out is not None:
-			self.video_lines = [self.keep_out.polyline(self.rig.pipeline.mm_to_px)]
 
 	# ---- one chase step
 
@@ -248,8 +241,6 @@ class PreySession:
 			self._battery_ok()
 
 	def _drive(self, t: float, course: float, speed: float):
-		if self.keep_out is not None:
-			course, speed = self.keep_out.filter(self._me, course, speed)
 		self._course, self._cmd_mm_s, self._stopped = course, speed, speed <= 0.0
 		return self.cmd.drive(t, course, speed)
 

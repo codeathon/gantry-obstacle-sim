@@ -76,7 +76,7 @@ class BallTest:
 	def run(self) -> dict:
 		s = self.s
 		top = 0.9 * s.caps.max_speed_mm_s
-		s.video_lines = [[s.rig.pipeline.mm_to_px(*p) for _, p in self.route]] + (s.video_lines or [])
+		s.video_lines = [[s.rig.pipeline.mm_to_px(*p) for _, p in self.route]]
 		s.video_trail = self.trail
 		self._hold(STILL_S, "still", record_as="still")
 		self.speed_runs = self._speed_runs()
@@ -96,9 +96,7 @@ class BallTest:
 		s = self.s
 		x0, y0, x1, y1 = s.walls
 		m = SPEED_RUN_MARGIN_MM
-		# Why the diagonal away from the keep-out: the magnet corner is a corner of the box.
-		ends = max([[(x0 + m, y0 + m), (x1 - m, y1 - m)], [(x0 + m, y1 - m), (x1 - m, y0 + m)]],
-			key=lambda e: min(s.keep_out.gap(p) for p in e) if s.keep_out else 0.0)
+		ends = [(x0 + m, y0 + m), (x1 - m, y1 - m)]
 		out = []
 		for k, units in enumerate(SPEED_RUN_LEVELS):
 			a, b = ends[k % 2], ends[(k + 1) % 2]
@@ -129,8 +127,6 @@ class BallTest:
 			s.cmd.observe(tk.t, vx, vy, lag)
 			course = math.degrees(math.atan2(b[1] - tk.me[1], b[0] - tk.me[0]))
 			if s.cmd.last is None or s.cmd.last.units != units or abs((course - s.cmd.last.course_deg + 180) % 360 - 180) > 3:
-				if s.keep_out is not None:
-					course, _ = s.keep_out.filter(tk.me, course, 1.0)
 				s.cmd.drive_units(tk.t, course, units)
 				s._stopped, s._cmd_mm_s = False, 1.0
 		s._stop(s.rig.now())

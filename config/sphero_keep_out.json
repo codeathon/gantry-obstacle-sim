@@ -1,5 +1,0 @@
-{
-	"_about": "Keep-out zone for the Sphero round the parked gantry carriage (its magnet pulls the ball in and holds it). magnet_corner: corner of the camera image where the carriage is parked: br (bottom right), bl, tr, tl, or none for no zone (e.g. once the magnet is off the carriage). keep_out_mm: radius of the zone in mm. Read by tools/sphero_chase_test.py; --magnet-corner / --keep-out-mm override it for one run. Deleting this file also means no zone.",
-	"magnet_corner": "br",
-	"keep_out_mm": 150
-}
