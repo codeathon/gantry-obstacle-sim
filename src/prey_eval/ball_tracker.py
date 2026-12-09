@@ -227,11 +227,18 @@ class BallTracker:
 		# the toy and its old parking spot are learned away.
 		self._last_img = img
 		upd = self.bg + self.lr * (img - self.bg)
-		if hit is not None:
+		if hit is not None and getattr(self, "keep_last_seen", False):
+			self._last_seen = hit
+		spot = hit if hit is not None else getattr(self, "_last_seen", None)
+		if spot is not None:
 			import numpy as np
 
+			# Why the last-seen spot too (rig trial, 9 Dec 2026): a still ball missed for one
+			# frame was learned into the background at lr per frame (≈ 1 s at 200 fps), then
+			# never found until it moved — 31% of frames unseen and an 8 s 'not tracked' abort.
+			# The floor under it stays as it was learned, so if the ball has gone there is no ghost.
 			keep = np.zeros(img.shape, bool)
-			_clear_disc(keep, hit[0], hit[1], 1.6 * self.r_px, value=True)
+			_clear_disc(keep, spot[0], spot[1], 1.6 * self.r_px, value=True)
 			upd[keep] = self.bg[keep]
 		a = getattr(self, "_animal", None)
 		if a is not None:
@@ -287,6 +294,7 @@ class SceneTracker(BallTracker):
 		# Why 0.005: at 0.025 a ferret resting 10 s by the ball was a fifth learned in, and the
 		# ghost it left was taken for the ball (dry run, 8 Dec 2026).
 		self.animal_lr_scale = 0.005
+		self.keep_last_seen = True  # don't learn the ball's last-seen spot while it is unseen
 		self.near_px: tuple[float, float] | None = None  # also accept the ball near here (held: the ferret)
 		self.find_ferret = False  # Why: off until the ferret is in (an arm placing the ball is not it)
 		self.ferret_prior: tuple[float, float] | None = None

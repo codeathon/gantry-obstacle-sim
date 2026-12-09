@@ -378,3 +378,36 @@ def test_live_chase_test() -> None:
 	assert ferret_chasing(0.0, 0.0, 300.0, 0.0, 300.0, 0.0)  # running at the ball
 	assert not ferret_chasing(0.0, 0.0, 0.0, 300.0, 300.0, 0.0)  # running past it
 	assert not ferret_chasing(0.0, 0.0, 120.0, 0.0, 300.0, 0.0)  # walking at it
+
+
+def test_contact_ends_though_the_ball_flickers() -> None:
+	from prey_eval.contact import ContactTracker
+
+	c = ContactTracker(150.0)
+	assert c.update(0.0, (100.0, 0.0), (0.0, 0.0), (0.0, 0.0), 0.0, False) == "contact_start"
+	ends = []
+	for k in range(1, 40):  # ferret 400 mm off; the ball unseen every other frame
+		t = 0.1 * k
+		ball = (400.0, 0.0) if k % 2 else None
+		ends.append(c.update(t, ball, (0.0, 0.0), (0.0, 0.0), 0.0, False))
+	assert "contact_end" in ends and c.episodes[0].end < 2.0
+
+
+def test_still_ball_is_not_learned_away_after_a_miss() -> None:
+	np = pytest.importorskip("numpy")
+	pytest.importorskip("cv2")
+	from prey_eval.ball_tracker import SceneTracker
+
+	tr = SceneTracker(lambda x, y: (x, y), lambda x, y: (x, y), 1.0, 21.0)
+	floor = np.full((300, 400), 120, np.uint8)
+	tr.bg = tr._img(_img_frame(floor, 0.0))
+	ball = _scene(ball=(200.0, 150.0))
+	assert tr.update_scene(_img_frame(ball, 0.0))[0] is not None
+	# 2 s at 200 fps with the ball there but not detected (as on the rig when the brightness
+	# test misses it), then normal detection again.
+	th, tr.thresh = tr.thresh, 1e6
+	for k in range(1, 400):
+		tr.update_scene(_img_frame(ball, k * 0.005))
+	tr.thresh = th
+	hit, _ = tr.update_scene(_img_frame(ball, 2.0))
+	assert hit is not None and abs(hit[0] - 200.0) < 4.0

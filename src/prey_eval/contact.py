@@ -80,8 +80,14 @@ class ContactTracker:
 			return None
 		self._account(ep, t, dt, ball, ball_v, held)
 		far = (gap is not None and gap > self.capture_mm + RELEASE_EXTRA_MM) or (ferret is None and ball is not None)
-		if not far:
+		near = held or (gap is not None and not far)
+		if near:
 			self._far_since = None
+			return None
+		if not far:
+			# Why: unknown (ball or ferret not seen) neither ends nor restarts the step-back
+			# clock. Resetting it here kept episodes open 7–21 s on the rig (9 Dec 2026) while
+			# the ball flickered out of tracking 400 mm from the ferret.
 			return None
 		self._far_since = t if self._far_since is None else self._far_since
 		if t - self._far_since >= RELEASE_S:
