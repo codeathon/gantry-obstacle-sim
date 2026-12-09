@@ -75,6 +75,7 @@ PREY_DEFAULTS = {
 ORBIT_STYLE = {
 	"orbit_radius_mm": 260.0,
 	"lure_speed_mm_s": 250.0,  # human, ferret > 400 mm away: ball ~110–270 mm/s
+	"yield_max_s": 2.0,  # planned win: slow down and let it catch for up to 2 s (was 4; rig owner, 9 Dec 2026)
 }
 PREY_STYLES = ("orbit", "classic")
 

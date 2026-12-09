@@ -286,6 +286,8 @@ def _sc(px, py, fx, fy, fvx=0.0, fvy=0.0, t=1.0):
 
 def test_orbit_is_the_default_and_classic_is_kept() -> None:
 	assert sphero_prey_config(_base(), 650.0, 600.0).orbit_radius_mm == 260.0
+	assert sphero_prey_config(_base(), 650.0, 600.0).yield_max_s == 2.0
+	assert sphero_prey_config(_base(), 650.0, 600.0, style="classic").yield_max_s == 4.0
 	assert sphero_prey_config(_base(), 650.0, 600.0, style="classic").orbit_radius_mm is None
 	with pytest.raises(ValueError):
 		sphero_prey_config(_base(), 650.0, 600.0, style="loops")
