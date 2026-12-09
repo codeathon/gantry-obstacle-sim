@@ -75,6 +75,11 @@ PREY_DEFAULTS = {
 ORBIT_STYLE = {
 	"orbit_radius_mm": 260.0,
 	"lure_speed_mm_s": 250.0,  # human, ferret > 400 mm away: ball ~110–270 mm/s
+	"provoke": True,  # come to the nose, linger, dart away when the ferret is idle (9 Dec 2026)
+	# Why fast (rig owner, 9 Dec 2026: "ball moving fast equals more engagement"): darts and
+	# circling run up to the ball's calibrated top (~600–640 mm/s); the human's 560 cap lifted.
+	"provoke_dart_mm_s": (450.0, 620.0),
+	"orbit_max_mm_s": 620.0,
 	"yield_max_s": 2.0,  # planned win: slow down and let it catch for up to 2 s (was 4; rig owner, 9 Dec 2026)
 }
 PREY_STYLES = ("orbit", "classic")

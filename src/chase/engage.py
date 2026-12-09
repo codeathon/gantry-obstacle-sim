@@ -93,7 +93,20 @@ class EngageConfig:
 	orbit_gain_per_s: float = 2.0  # radial correction toward the circle, per mm off it
 	orbit_hold_s: tuple[float, float] = (1.5, 4.0)  # keep one circling direction this long
 	orbit_wall_mm: float = 120.0
-	orbit_slow_band_mm: float = 0.0  # within clearance + this, slow toward slow_mm_s (0 = off)  # flip direction when the path ahead comes this close to a wall
+	orbit_slow_band_mm: float = 0.0  # within clearance + this, slow toward slow_mm_s (0 = off)
+	# Provoke (orbit style, 9 Dec 2026): when the ferret has not chased for provoke_idle_s,
+	# the ball comes up to its nose, lingers, then darts away. Why: in the phone-driven video
+	# chases began after the ball came to ~110 mm and then left at ~300 mm/s (20 onsets).
+	provoke: bool = False
+	provoke_idle_s: float = 1.5
+	provoke_near_mm: float = 130.0  # approach to this centroid gap (rule 1 stops it at clearance)
+	provoke_approach_mm_s: float = 275.0
+	provoke_brake_per_s: float = 2.0  # approach speed near the nose: 80 + this × mm still to go
+	provoke_approach_max_s: float = 4.0  # give up an approach that has not got there
+	provoke_linger_s: tuple[float, float] = (0.3, 1.0)
+	provoke_dart_mm_s: tuple[float, float] = (350.0, 550.0)
+	provoke_dart_s: tuple[float, float] = (1.0, 2.0)
+	provoke_rest_s: tuple[float, float] = (0.5, 1.5)  # circling before the next provoke  # flip direction when the path ahead comes this close to a wall
 	seed: int | None = None
 
 	@property
@@ -318,11 +331,73 @@ class EngagePolicy:
 		(away at ~330 mm/s) when the ferret closed at > 300 mm/s from ~300 mm."""
 		c = self.cfg
 		r = c.orbit_radius_mm
+		chasing = self._ferret_chasing(s)
+		if chasing:
+			self._last_chase_t, self._provoke = s.t, None
 		if s.closing >= c.urgent_closing_mm_s and s.gap < r + c.tease_band_mm:
+			self._provoke = None
 			return "evade"
+		if c.provoke and self._provoke_step(s):
+			return "provoke"
 		if s.gap > r + c.lure_beyond_mm:
 			return "lure"
 		return "orbit"
+
+	@staticmethod
+	def _ferret_chasing(s: _Scene) -> bool:
+		"""Ferret running (> 150 mm/s) and > 100 mm/s of it toward the ball (the video's test)."""
+		g = s.gap or 1.0
+		toward = (s.fvx * (s.px - s.fx) + s.fvy * (s.py - s.fy)) / g
+		return math.hypot(s.fvx, s.fvy) > 150.0 and toward > 100.0
+
+	def _provoke_step(self, s: _Scene) -> bool:
+		"""Advance the provoke cycle (approach → linger → dart → rest); True while it drives."""
+		c, rng = self.cfg, self.rng
+		pv = getattr(self, "_provoke", None)
+		if pv is None:
+			if s.t - getattr(self, "_last_chase_t", -1e9) < c.provoke_idle_s or s.t < getattr(self, "_provoke_rest", -1.0):
+				return False
+			# Why a random side: come at the ferret from a new angle each time, not head-on.
+			self._provoke = pv = {"phase": "approach", "until": s.t + c.provoke_approach_max_s,
+				"side": rng.uniform(-40.0, 40.0)}
+		if pv["phase"] == "approach" and (s.gap_now <= c.provoke_near_mm + 20.0 or s.t >= pv["until"]):
+			pv.update(phase="linger", until=s.t + rng.uniform(*c.provoke_linger_s))
+		elif pv["phase"] == "linger" and s.t >= pv["until"]:
+			pv.update(phase="dart", until=s.t + rng.uniform(*c.provoke_dart_s),
+				speed=rng.uniform(*c.provoke_dart_mm_s), turn=rng.uniform(-35.0, 35.0))
+		elif pv["phase"] == "dart" and s.t >= pv["until"]:
+			self._provoke = None
+			# Why rest: circle a while so a ferret that did not bite sees prey, not a loop.
+			self._provoke_rest = s.t + rng.uniform(*c.provoke_rest_s)
+			self._last_chase_t = s.t  # the idle clock starts again after each provoke
+			return False
+		return True
+
+	def _provoke_cmd(self, s: _Scene, box: ArenaBounds) -> tuple[float, float]:
+		c, pv = self.cfg, self._provoke
+		ux, uy = s.px - s.fx, s.py - s.fy
+		g = math.hypot(ux, uy) or 1.0
+		ux, uy = ux / g, uy / g
+		if pv["phase"] == "approach":
+			a = math.radians(pv["side"])
+			bx, by = ux * math.cos(a) - uy * math.sin(a), ux * math.sin(a) + uy * math.cos(a)
+			tx, ty = s.fx + bx * c.provoke_near_mm, s.fy + by * c.provoke_near_mm
+			dx, dy = tx - s.px, ty - s.py
+			d = math.hypot(dx, dy) or 1.0
+			# Why slow at the end: arrive, don't ram; the hard rules slow it further.
+			sp = min(c.provoke_approach_mm_s, 80.0 + c.provoke_brake_per_s * d)
+			return dx / d * sp, dy / d * sp
+		if pv["phase"] == "linger":
+			# A small side-to-side wiggle in front of the nose (2 Hz, 100 mm/s).
+			w = 100.0 if int(s.t * 4) % 2 else -100.0
+			return -uy * w, ux * w
+		a = math.radians(pv["turn"])
+		vx, vy = ux * math.cos(a) - uy * math.sin(a), ux * math.sin(a) + uy * math.cos(a)
+		if _room(s.px + vx * 150.0, s.py + vy * 150.0, box) < c.orbit_wall_mm:
+			vx, vy = -uy, ux  # along the wall, toward open floor
+			if vx * (box.cx - s.px) + vy * (box.cy - s.py) < 0:
+				vx, vy = -vx, -vy
+		return vx * pv["speed"], vy * pv["speed"]
 
 	def _stop_mm(self, s: _Scene) -> float:
 		"""Distance the toy covers toward the ferret while cancelling its current drift
@@ -389,6 +464,8 @@ class EngagePolicy:
 			return 0.0, 0.0
 		if self.mode == "yield":
 			return self._yield(s, box)
+		if self.mode == "provoke":
+			return self._provoke_cmd(s, box)
 		if self.mode in ("orbit", "lure") and c.orbit_radius_mm is not None:
 			return self._circle(s, box)
 		self._update_play(s.t)

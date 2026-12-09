@@ -301,9 +301,9 @@ def test_orbit_circles_the_ferret_at_its_speed() -> None:
 	# On the circle with the ferret idle: sideways, at the slowest orbit speed.
 	vx, vy = p._circle(_sc(760.0, 500.0, 500.0, 500.0), box)
 	assert abs(vx) < 1.0 and math.hypot(vx, vy) == pytest.approx(200.0)
-	# Ferret at 300 mm/s → ball at 300 + 150; at 600 mm/s → capped at 560.
+	# Ferret at 300 mm/s → ball at 300 + 150; at 600 mm/s → capped at 620.
 	assert math.hypot(*p._circle(_sc(760.0, 500.0, 500.0, 500.0, 0.0, 300.0), box)) == pytest.approx(450.0)
-	assert math.hypot(*p._circle(_sc(760.0, 500.0, 500.0, 500.0, 0.0, 600.0), box)) == pytest.approx(560.0)
+	assert math.hypot(*p._circle(_sc(760.0, 500.0, 500.0, 500.0, 0.0, 600.0), box)) == pytest.approx(620.0)
 	# Inside the circle it moves outward as well as round.
 	vx, _ = p._circle(_sc(650.0, 500.0, 500.0, 500.0), box)
 	assert vx > 50.0
@@ -340,3 +340,31 @@ def test_sphero_rules_are_loosened_and_gantry_kept() -> None:
 	assert c.cross_horizon_s == 0.3 and not c.give_way and c.turn_rate_deg_s == 720.0
 	g = _base()
 	assert g.give_way and g.slow_mm_s == 80.0 and g.clearance == g.capture_mm + 50.0
+
+
+
+def test_provoke_cycle_approach_linger_dart() -> None:
+	"""Idle ferret: the ball comes to its nose, lingers, then darts away fast."""
+	from chase.bounds import ArenaBounds
+
+	box = ArenaBounds(0.0, 1000.0, 0.0, 1000.0)
+	p = _orbit_policy()
+	s = _sc(800.0, 500.0, 500.0, 500.0, t=5.0)  # ferret idle, 300 mm off
+	assert p._orbit_mode(s) == "provoke" and p._provoke["phase"] == "approach"
+	vx, _ = p._provoke_cmd(s, box)
+	assert vx < -100.0  # heading in toward the ferret
+	near = _sc(640.0, 500.0, 500.0, 500.0, t=5.5)  # at the nose
+	p._orbit_mode(near)
+	assert p._provoke["phase"] == "linger"
+	p._orbit_mode(_sc(640.0, 500.0, 500.0, 500.0, t=7.0))
+	assert p._provoke["phase"] == "dart"
+	vx, vy = p._provoke_cmd(_sc(640.0, 500.0, 500.0, 500.0, t=7.0), box)
+	assert vx > 0.0 and 450.0 <= math.hypot(vx, vy) <= 620.0  # away, fast
+
+
+def test_provoke_stops_when_the_ferret_chases() -> None:
+	p = _orbit_policy()
+	p._orbit_mode(_sc(800.0, 500.0, 500.0, 500.0, t=5.0))
+	assert p._provoke is not None
+	assert p._orbit_mode(_sc(800.0, 500.0, 500.0, 500.0, fvx=300.0, t=5.1)) != "provoke"
+	assert p._provoke is None
