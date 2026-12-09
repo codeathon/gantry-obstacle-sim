@@ -33,7 +33,7 @@ def prey_metrics(rows: list[dict], meta: dict) -> dict:
 		"frames_per_s": round((len(frames) - 1) / span, 1) if span else None,
 		"ferret_seen_share": _share(frames, "ferret_valid"), "ball_seen_share": _share(frames, "ball_valid"),
 		"held_s": round(_held_time(frames), 1), "zones": _zones(steps, tracked),
-		"contacts": meta.get("contacts") or {}, "chases": _chases(steps),
+		"contacts": meta.get("contacts") or {}, "chases": _chases(steps), "live_chase": _live_chase(frames),
 		"modes": _modes(both), "policy": {k: meta.get(k) for k in ("safe_gap_mm", "capture_mm", "wins", "unplanned", "approaches")}}
 
 
@@ -58,6 +58,18 @@ def _closing(a: dict, b: dict, dt: float) -> float:
 	dx, dy = a["ball_x"] - a["ferret_x"], a["ball_y"] - a["ferret_y"]
 	n = math.hypot(dx, dy) or 1.0
 	return ((b["ferret_x"] - a["ferret_x"]) * dx + (b["ferret_y"] - a["ferret_y"]) * dy) / n / dt
+
+
+def _live_chase(frames: list[dict]) -> dict:
+	"""Time and bouts the live chase decision (recording 'chasing' column) was on."""
+	s, bouts, prev, prev_t = 0.0, 0, 0, None
+	for r in frames:
+		on, t = int(r.get("chasing") or 0), r["t_s"]
+		if on and prev_t is not None and prev and t - prev_t <= MAX_GAP_S:
+			s += t - prev_t
+		bouts += int(on and not prev)
+		prev, prev_t = on, t
+	return {"s": round(s, 1), "bouts": bouts}
 
 
 def _chases(steps) -> dict:

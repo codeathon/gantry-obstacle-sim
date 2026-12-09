@@ -20,7 +20,7 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 
 from chase.bounds import ArenaBounds
-from chase.engage import EngageConfig, EngagePolicy
+from chase.engage import EngageConfig, EngagePolicy, ferret_chasing
 from chase.sphero_prey import SPHERO_LAG_S, sphero_prey_config
 from prey_eval.ball_tracker import SceneTracker
 from prey_eval.calib_phase import CalibrationPhase
@@ -369,6 +369,19 @@ class PreySession:
 		if fer is not None:
 			_push(self._ferret_hist, t, fer)
 			self._ferret = _state(self._ferret_hist, fer)
+		self._chase_live(t, fer)
+
+	def _chase_live(self, t: float, fer) -> None:
+		"""The live chase decision (chase.engage.ferret_chasing), logged per frame, on the
+		video and as chase_start / chase_end events."""
+		was = getattr(self, "chasing", False)
+		b = self._me if t - self._seen_t <= self.o.fresh_s else None
+		self.chasing = bool(fer and b and ferret_chasing(fer[0], fer[1], *_vel(self._ferret_hist), b[0], b[1]))
+		if self.chasing and not was:
+			self._chase_t0 = t
+			self.event("session", "chase_start", gap_mm=round(math.dist(fer, b), 1))
+		elif was and not self.chasing:
+			self.event("session", "chase_end", dur_s=round(t - self._chase_t0, 2))
 
 	def _video_frame(self, t: float, frame) -> None:
 		if self.video is None:
@@ -379,10 +392,14 @@ class PreySession:
 		mm2px = self.rig.pipeline.mm_to_px
 		f, ep = self._ferret, self.contact.current if self.contact else None
 		label = f"t {t - self.t0:7.2f} s" + self.video_note
+		if getattr(self, "chasing", False):
+			label += "  CHASING"
 		if ep is not None:
 			label += f"  CONTACT ({ep.kind})" + ("  held" if self.held_since is not None else "")
+		# Why: label colour = state at a glance; red contact, orange chasing, yellow otherwise.
+		color = (0, 0, 255) if ep is not None else (0, 165, 255) if getattr(self, "chasing", False) else (0, 255, 255)
 		self.video.put(frame.pixels, frame.width_px, frame.height_px, mm2px(*self.ball_now) if self.ball_now else None,
-			mm2px(f.x_mm, f.y_mm) if f else None, label, (0, 0, 255) if ep is not None else (0, 255, 255),
+			mm2px(f.x_mm, f.y_mm) if f else None, label, color,
 			self.video_lines, [p for _, p in self.video_trail] if self.video_trail else None)
 
 	def _ball_state(self) -> tuple[float, float, float, float]:
@@ -422,7 +439,7 @@ class PreySession:
 			"gap_mm": round(self._ferret_gap(b), 1) if b and f else "", "held": int(self.held_since is not None),
 			"mode": d.reason if d else "", "cmd_vx": d.target_vx_mm_s if d else "", "cmd_vy": d.target_vy_mm_s if d else "",
 			"sent_units": sent.units if sent else "", "sent_course": round(sent.course_deg, 1) if sent else "",
-			"contact": int(bool(self.contact and self.contact.current)),
+			"contact": int(bool(self.contact and self.contact.current)), "chasing": int(getattr(self, "chasing", False)),
 			"approaches": self.policy.approaches if self.policy else "", "wins": self.policy.wins if self.policy else "",
 			"unplanned": self.policy.unplanned_catches if self.policy else ""}
 		if b:

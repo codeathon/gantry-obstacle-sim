@@ -243,7 +243,8 @@ def _print_prey(res, m: dict, run_dir: Path) -> None:
 		print(f"contacts: {c['n']} ({c['per_min']}/min, {c['contact_s']} s in all, longest {c['longest_episode_s']} s) — "
 			f"catches {c['catches']}, touches {c['touches']}, bumps {c['bumps']}")
 		print(f"pushes: {c['push_bouts']} bouts, {c['push_s']} s, ball pushed {c['push_mm']} mm")
-	print(f"ferret chases: {m['chases']['n']} (reached the ball {m['chases']['reached_ball']})")
+	print(f"ferret chases: {m['chases']['n']} (reached the ball {m['chases']['reached_ball']}); "
+		f"live CHASING on {m['live_chase']['s']} s in {m['live_chase']['bouts']} bouts")
 	if m["modes"]:
 		print("ball behaviour: " + ", ".join(f"{k} {v:.0%}" for k, v in m["modes"].items()))
 	v = (m.get("run") or {}).get("video")

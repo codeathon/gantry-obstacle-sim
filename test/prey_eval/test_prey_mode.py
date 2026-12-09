@@ -370,3 +370,11 @@ def test_provoke_stops_when_the_ferret_chases() -> None:
 	assert p._provoke is not None
 	assert p._orbit_mode(_sc(800.0, 500.0, 500.0, 500.0, fvx=300.0, t=5.1)) != "provoke"
 	assert p._provoke is None
+
+
+def test_live_chase_test() -> None:
+	from chase.engage import ferret_chasing
+
+	assert ferret_chasing(0.0, 0.0, 300.0, 0.0, 300.0, 0.0)  # running at the ball
+	assert not ferret_chasing(0.0, 0.0, 0.0, 300.0, 300.0, 0.0)  # running past it
+	assert not ferret_chasing(0.0, 0.0, 120.0, 0.0, 300.0, 0.0)  # walking at it

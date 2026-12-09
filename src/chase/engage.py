@@ -212,6 +212,19 @@ def _approach(rx: float, ry: float, wx: float, wy: float, horizon: float) -> flo
 	return math.hypot(rx + wx * t, ry + wy * t)
 
 
+CHASE_RUN_MM_S = 150.0  # ferret speed …
+CHASE_TOWARD_MM_S = 100.0  # … and this much of it toward the ball = chasing
+
+
+def ferret_chasing(fx: float, fy: float, fvx: float, fvy: float, bx: float, by: float) -> bool:
+	"""Live chase test: the ferret runs (> CHASE_RUN_MM_S) with > CHASE_TOWARD_MM_S of it
+	toward the ball. Why these: the thresholds that found the chases in the phone-driven video
+	(9 Dec 2026). Centroid only: it cannot see where the ferret looks."""
+	g = math.hypot(bx - fx, by - fy) or 1.0
+	toward = (fvx * (bx - fx) + fvy * (by - fy)) / g
+	return math.hypot(fvx, fvy) > CHASE_RUN_MM_S and toward > CHASE_TOWARD_MM_S
+
+
 def _room(x: float, y: float, box: ArenaBounds) -> float:
 	return min(x - box.x_min, box.x_max - x, y - box.y_min, box.y_max - y)
 
@@ -346,9 +359,7 @@ class EngagePolicy:
 	@staticmethod
 	def _ferret_chasing(s: _Scene) -> bool:
 		"""Ferret running (> 150 mm/s) and > 100 mm/s of it toward the ball (the video's test)."""
-		g = s.gap or 1.0
-		toward = (s.fvx * (s.px - s.fx) + s.fvy * (s.py - s.fy)) / g
-		return math.hypot(s.fvx, s.fvy) > 150.0 and toward > 100.0
+		return ferret_chasing(s.fx, s.fy, s.fvx, s.fvy, s.px, s.py)
 
 	def _provoke_step(self, s: _Scene) -> bool:
 		"""Advance the provoke cycle (approach → linger → dart → rest); True while it drives."""
