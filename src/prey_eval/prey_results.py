@@ -129,4 +129,5 @@ def prey_run_info(args, res, rig, profile_label: str) -> dict:
 		"prey_style": getattr(args, "prey_style", "lure_chase"),
 		"wins": getattr(args, "wins", None),
 		"held_nudge": not getattr(args, "held_stop", False),
+		"ball_color": getattr(args, "ball_color", "white"),
 		"camera_fps_reported": rig.meta.get("camera_fps_reported")}

@@ -66,6 +66,11 @@ class PreyOptions:
 	# it instead of motors off. Why: in the earlier trials the ball sat dead after a touch and
 	# play stopped (rig owner). False (--held-stop): motors off until the ball is seen again.
 	held_nudge: bool = True
+	# Ball light during the trial. Why white by default: on the mono camera a blue ball has about
+	# half the contrast with the floor (31 vs 59–69 grey levels, rig trial 10 Dec 2026), and
+	# ferrets have far more L (558 nm) than S (430 nm) cones (~14:1), so white is the brighter
+	# stimulus for them too. 'blue' on request (--ball-color blue).
+	ball_rgb: tuple[int, int, int] = (255, 255, 255)
 	ball_test: bool = False  # --ball-test: no ferret; the ball drives a planned route (prey_eval.ball_test)
 	out_dir: object | None = None  # run folder (the ball test's map image goes here)
 	video_path: object | None = None  # --save-video: MP4 of the trial with the tracking drawn on
@@ -115,7 +120,7 @@ class PreySession:
 		r = self.rig
 		r.start()
 		r.sphero.connect()
-		r.sphero.set_led(255, 255, 255)  # Why: brightest against the stripes (sphero.check)
+		r.sphero.set_led(*self.p.ball_rgb)  # Why white by default: brightest against the stripes (sphero.check)
 		self.caps = getattr(r.sim_sphero, "caps", None) or caps_for(r.sphero.model)
 		self.walls = inset(r.walls, self.caps.diameter_mm / 2)
 		pipe = r.pipeline
@@ -212,11 +217,13 @@ class PreySession:
 	def _sync_flash(self) -> None:
 		"""Three blue flashes (0.3 s on, 0.3 s off) to line other cameras up with t_s; each
 		flash's start is in events.csv as sync_flash."""
+		# Why: the flash must differ from the ball's own colour (blue ball → white flashes).
+		flash = (0, 0, 255) if self.p.ball_rgb != (0, 0, 255) else (255, 255, 255)
 		for k in range(SYNC_FLASHES):
-			self.rig.sphero.set_led(0, 0, 255)
+			self.rig.sphero.set_led(*flash)
 			self.event("session", "sync_flash", n=k + 1)
 			self.run_for(0.3, lambda tk: self._record(tk, None, None) if tk.new_frame else None)
-			self.rig.sphero.set_led(255, 255, 255)
+			self.rig.sphero.set_led(*self.p.ball_rgb)
 			self.run_for(0.3, lambda tk: self._record(tk, None, None) if tk.new_frame else None)
 
 	def _start_video(self) -> None:
