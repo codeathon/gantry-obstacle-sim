@@ -460,3 +460,20 @@ def test_lure_chase_toward_means_chase_else_a_ramping_lure() -> None:
 	p.mode = "chase"
 	assert math.hypot(*p._lure_chase_cmd(_sc(560.0, 500.0, 300.0, 500.0, t=7.8), box)) >= 450.0
 	assert p._lure_chase_mode(_sc(560.0, 500.0, 300.0, 500.0, t=8.1)) == "lure"
+
+
+
+def test_chase_does_not_outrun_the_ferret_beyond_the_cap() -> None:
+	"""Rig owner, 10 Dec 2026: past ~380 mm the ball matches the ferret and curves back."""
+	from chase.bounds import ArenaBounds
+
+	box = ArenaBounds(0.0, 1000.0, 0.0, 1000.0)
+	p = _orbit_policy(style="lure_chase")
+	s = _sc(720.0, 500.0, 300.0, 500.0, fvx=250.0, t=7.0)  # 420 mm, ferret at 250 mm/s
+	assert p._lure_chase_mode(s) == "chase"
+	p.mode = "chase"
+	vx, vy = p._lure_chase_cmd(s, box)
+	assert math.hypot(vx, vy) == pytest.approx(250.0)  # no break-away, ferret's speed
+	assert vx < 0.0  # curving back in toward the orbit radius
+	near = _sc(560.0, 500.0, 300.0, 500.0, fvx=250.0, t=7.5)  # 260 mm: fast again
+	assert math.hypot(*p._lure_chase_cmd(near, box)) >= 450.0

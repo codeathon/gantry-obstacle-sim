@@ -131,7 +131,13 @@ class EngageConfig:
 	lure_fast_mm_s: float = 450.0
 	chase_break_s: float = 0.6  # straight away from the ferret at full speed, then circle
 	chase_floor_mm_s: float = 450.0  # circling in a chase never slower than this
-	chase_hold_s: float = 1.0  # stay in chase this long after the ferret last came toward it  # flip direction when the path ahead comes this close to a wall
+	chase_hold_s: float = 1.0  # stay in chase this long after the ferret last came toward it
+	# Chase distance cap (rig owner, 10 Dec 2026): beyond this the ball ends any break-away,
+	# slows to the ferret's own speed and curves back toward the orbit radius. Why: in the
+	# second phone-driven video chasing fell from 66% of frames at 300–400 mm to 22% at
+	# 400–500, and the one chase the ball outran (710 vs 410 mm/s) ended at ~440 mm.
+	chase_max_gap_mm: float = 380.0
+	chase_match_min_mm_s: float = 150.0  # beyond the cap, never slower than this  # flip direction when the path ahead comes this close to a wall
 	seed: int | None = None
 
 	@property
@@ -416,6 +422,9 @@ class EngagePolicy:
 			k = min(max((s.t - getattr(self, "_lure_t0", s.t)) / max(c.lure_ramp_s, 1e-3), 0.0), 1.0)
 			return self._ring(s, box, c.lure_far_mm + k * (c.lure_near_mm - c.lure_far_mm),
 				c.lure_slow_mm_s + k * (c.lure_fast_mm_s - c.lure_slow_mm_s))
+		far = s.gap_now > c.chase_max_gap_mm
+		if far:
+			self._chase_t0 = -1e9  # the break-away is over once the cap is reached
 		if s.t - getattr(self, "_chase_t0", -1e9) < c.chase_break_s:
 			ux, uy = s.px - s.fx, s.py - s.fy
 			g = math.hypot(ux, uy) or 1.0
@@ -425,7 +434,10 @@ class EngagePolicy:
 				ux, uy = -uy * d, ux * d  # wall behind the ball: break away sideways instead
 			return ux * top, uy * top
 		fsp = math.hypot(s.fvx, s.fvy)
-		return self._ring(s, box, c.orbit_radius_mm, min(max(fsp + c.orbit_extra_mm_s, c.chase_floor_mm_s), c.orbit_max_mm_s, top))
+		speed = min(max(fsp + c.orbit_extra_mm_s, c.chase_floor_mm_s), c.orbit_max_mm_s, top)
+		if far:
+			speed = min(speed, max(fsp, c.chase_match_min_mm_s))  # hold the gap; the ring pulls it in
+		return self._ring(s, box, c.orbit_radius_mm, speed)
 
 	def _ring(self, s: _Scene, box: ArenaBounds, radius: float, speed: float) -> tuple[float, float]:
 		"""Circle the ferret at radius and speed (direction held / flipped by _orbit_dir)."""
