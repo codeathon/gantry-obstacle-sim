@@ -251,6 +251,8 @@ class PreySession:
 		elif self.wall_learn.backing_off(tk.t):
 			sent = self._drive(tk.t, self.wall_learn.backoff_course(*tk.me), self.wall_learn.backoff_mm_s)
 		elif tk.new_frame:
+			f, nose = self._ferret, getattr(self, "_nose", None)
+			self.policy.head = (nose, (f.x_mm, f.y_mm)) if f is not None and nose is not None else None
 			d = self.policy(self._frame(tk.t), None, 0.0, 0.0, ArenaBounds(self.walls[0], self.walls[2], self.walls[1], self.walls[3]))
 			v = (d.target_vx_mm_s, d.target_vy_mm_s) if d.enable_motion else (0.0, 0.0)
 			course = math.degrees(math.atan2(v[1], v[0])) if math.hypot(*v) > 1.0 else self._course
@@ -371,6 +373,7 @@ class PreySession:
 		self.tracker.hold_prior_s = 1e9 if held else HIDDEN_HOLD_S
 		self.tracker.near_ferret(held)
 		hit, fer = self.tracker.update_scene(frame)
+		self._nose = self.tracker.nose_mm if fer is not None else None
 		if hit is not None:
 			self._me, self._seen_t = hit, t
 			_push(self._ball_hist, t, hit, MAX_BALL_MM_S)
@@ -407,9 +410,11 @@ class PreySession:
 			label += f"  CONTACT ({ep.kind})" + ("  held" if self.held_since is not None else "")
 		# Why: label colour = state at a glance; red contact, orange chasing, yellow otherwise.
 		color = (0, 0, 255) if ep is not None else (0, 165, 255) if getattr(self, "chasing", False) else (0, 255, 255)
+		nose = getattr(self, "_nose", None)
 		self.video.put(frame.pixels, frame.width_px, frame.height_px, mm2px(*self.ball_now) if self.ball_now else None,
 			mm2px(f.x_mm, f.y_mm) if f else None, label, color,
-			self.video_lines, [p for _, p in self.video_trail] if self.video_trail else None)
+			self.video_lines, [p for _, p in self.video_trail] if self.video_trail else None,
+			nose_px=mm2px(*nose) if nose and f else None)
 
 	def _ball_state(self) -> tuple[float, float, float, float]:
 		"""(x, y, vx, vy) of the ball, velocity over the last VEL_WINDOW_S of sightings."""
@@ -451,6 +456,9 @@ class PreySession:
 			"contact": int(bool(self.contact and self.contact.current)), "chasing": int(getattr(self, "chasing", False)),
 			"approaches": self.policy.approaches if self.policy else "", "wins": self.policy.wins if self.policy else "",
 			"unplanned": self.policy.unplanned_catches if self.policy else ""}
+		nose = getattr(self, "_nose", None)
+		row["nose_x"], row["nose_y"] = (nose if nose and f else ("", ""))
+		row["ball_angle_deg"] = round(_ball_angle(nose, (f.x_mm, f.y_mm), b), 1) if nose and f and b else ""
 		if b:
 			_, _, row["ball_vx"], row["ball_vy"] = self._ball_state()
 		self._truth(row)
@@ -540,6 +548,13 @@ class PreySession:
 		if p is not None:
 			self.res.meta.update(safe_gap_mm=p.safe_gap, capture_mm=p.cfg.capture_mm, wins=p.wins,
 				unplanned=p.unplanned_catches, approaches=p.approaches)
+
+
+def _ball_angle(nose, centre, ball) -> float:
+	"""Ball's bearing off the ferret's nose line, degrees: 0 = straight ahead, 180 = behind."""
+	hx, hy = nose[0] - centre[0], nose[1] - centre[1]
+	bx, by = ball[0] - nose[0], ball[1] - nose[1]
+	return abs(math.degrees(math.atan2(hx * by - hy * bx, hx * bx + hy * by)))
 
 
 def _push(h: deque, t: float, xy, max_mm_s: float | None = None) -> None:

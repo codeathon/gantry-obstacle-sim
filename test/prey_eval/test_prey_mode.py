@@ -477,3 +477,50 @@ def test_chase_does_not_outrun_the_ferret_beyond_the_cap() -> None:
 	assert vx < 0.0  # curving back in toward the orbit radius
 	near = _sc(560.0, 500.0, 300.0, 500.0, fvx=250.0, t=7.5)  # 260 mm: fast again
 	assert math.hypot(*p._lure_chase_cmd(near, box)) >= 450.0
+
+
+def _ferret_img(cx: float, cy: float, facing_right: bool):
+	"""Floor with a dark ferret: a 300×80 mm body and a thin 150×16 mm tail (1 mm per px)."""
+	np = pytest.importorskip("numpy")
+	cv2 = pytest.importorskip("cv2")
+	img = np.full((400, 700), 160, np.uint8)
+	cv2.ellipse(img, (int(cx), int(cy)), (150, 40), 0, 0, 360, 40, -1)
+	tx = cx - 210 if facing_right else cx + 210
+	cv2.ellipse(img, (int(tx), int(cy)), (75, 8), 0, 0, 360, 40, -1)
+	return img
+
+
+def test_tracker_finds_the_nose_at_the_thick_end() -> None:
+	"""Rig owner, 10 Dec 2026: track the head so the ball can be kept in the ferret's sight."""
+	np = pytest.importorskip("numpy")
+	from prey_eval.ball_tracker import SceneTracker
+
+	tr = SceneTracker(lambda x, y: (x, y), lambda x, y: (x, y), 1.0, 42.0)
+	tr.bg = tr._img(_img_frame(np.full((400, 700), 160, np.uint8), 0.0))
+	tr.find_ferret = True
+	for k, facing in enumerate((True, True, False)):
+		tr._head_prev = None  # a fresh look each time: thickness alone decides
+		tr.update_scene(_img_frame(_ferret_img(350, 200, facing), 0.1 * (k + 1)))
+		assert tr.nose_mm is not None
+		assert (tr.nose_mm[0] > 450) if facing else (tr.nose_mm[0] < 250)
+		assert (tr.tail_mm[0] < 200) if facing else (tr.tail_mm[0] > 500)
+
+
+def test_front_lure_works_in_front_of_the_nose() -> None:
+	"""Ball ahead of the nose → steers to a point ahead; ball behind → goes round, never in."""
+	from chase.bounds import ArenaBounds
+
+	box = ArenaBounds(0.0, 1200.0, 0.0, 1000.0)
+	p = _orbit_policy(style="lure_chase")
+	p.mode, p._lure_t0 = "lure", 0.0
+	p.head = ((650.0, 500.0), (500.0, 500.0))  # facing +x, nose 150 mm ahead of the centre
+	ahead = _sc(950.0, 500.0, 500.0, 500.0, t=0.0)  # ball 300 mm ahead of the nose
+	vx, vy = p._lure_chase_cmd(ahead, box)
+	assert vx < 0.0  # in toward the lure distance in front of the nose (250 mm at the start)
+	behind = _sc(200.0, 520.0, 500.0, 500.0, t=0.0)  # ball 300 mm behind the body
+	vx, vy = p._lure_chase_cmd(behind, box)
+	ux, uy = (200.0 - 500.0) / 300.7, 20.0 / 300.7
+	assert vx * ux + vy * uy >= -1.0  # not in toward the ferret's back
+	assert abs(vy) > abs(vx) and vy > 0.0  # round the near side (it is below the line: +y) to the front
+	above = _sc(200.0, 480.0, 500.0, 500.0, t=0.0)  # mirror image: round the top
+	assert p._lure_chase_cmd(above, box)[1] < 0.0

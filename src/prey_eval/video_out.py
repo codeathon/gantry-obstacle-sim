@@ -43,7 +43,7 @@ class VideoSaver:
 		self.thread.start()
 
 	def put(self, pixels: bytes, width: int, height: int, ball_px, ferret_px, label: str, color=(0, 255, 255),
-			lines=None, trail=None) -> None:
+			lines=None, trail=None, nose_px=None) -> None:
 		"""ball_px / ferret_px: full-resolution pixel (x, y) or None; lines: polylines to draw
 		(the ball test's planned route), trail: the ball's recent path; both full-res px."""
 		if self.proc is None:
@@ -52,7 +52,7 @@ class VideoSaver:
 
 		small = np.frombuffer(pixels, np.uint8).reshape(height, width)[:: self.scale, :: self.scale][: self.h, : self.w].copy()
 		try:
-			self.q.put_nowait((small, ball_px, ferret_px, label, color, lines, list(trail) if trail else None))
+			self.q.put_nowait((small, ball_px, ferret_px, label, color, lines, list(trail) if trail else None, nose_px))
 		except queue.Full:
 			self.dropped += 1
 
@@ -63,12 +63,15 @@ class VideoSaver:
 			item = self.q.get()
 			if item is None:
 				break
-			small, ball, fer, label, color, lines, trail = item
+			small, ball, fer, label, color, lines, trail, nose = item
 			img = cv2.cvtColor(small, cv2.COLOR_GRAY2BGR)
 			s = self.scale
 			self._paths(cv2, img, lines, trail)
 			if fer is not None:
 				cv2.circle(img, (int(fer[0] / s), int(fer[1] / s)), 17, (0, 0, 255), 2)
+				if nose is not None:  # heading line, body centre → nose, and a dot on the nose
+					cv2.line(img, (int(fer[0] / s), int(fer[1] / s)), (int(nose[0] / s), int(nose[1] / s)), (255, 0, 255), 1, cv2.LINE_AA)
+					cv2.circle(img, (int(nose[0] / s), int(nose[1] / s)), 5, (255, 0, 255), -1)
 			if ball is not None:
 				cv2.circle(img, (int(ball[0] / s), int(ball[1] / s)), 15, (0, 220, 0), 2)
 			cv2.putText(img, label, (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)

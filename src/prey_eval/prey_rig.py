@@ -9,6 +9,8 @@ chasing a simulated Sphero, so the tracker runs on pixels as on the rig.
 
 from __future__ import annotations
 
+import math
+
 import dataclasses
 import os
 from dataclasses import dataclass, field
@@ -68,6 +70,10 @@ class PreySceneGrabber(SpheroSceneGrabber):
 		if f.present:
 			x, y, h = f.at(t_exposure)
 			_ellipse(img, x / g, y / g, f.length / 2 / g, f.width / 2 / g, h, self.ferret_level)
+			# Why a tail: the tracker finds the head as the thicker end (dry runs exercise it).
+			tl = 0.5 * f.length
+			tx, ty = x - math.cos(h) * (f.length + tl) / 2 * 0.95, y - math.sin(h) * (f.length + tl) / 2 * 0.95
+			_ellipse(img, tx / g, ty / g, tl / 2 / g, 0.18 * f.width / g, h, self.ferret_level)
 		if getattr(self._sphero, "present", True):
 			sx, sy = self._sphero.at(t_exposure)
 			r = self._sphero.caps.diameter_mm / 2 / g

@@ -90,7 +90,7 @@ ORBIT_STYLE = {
 # let the ferret win would break it (win_every so large it never comes).
 NO_WINS = (10**9, 10**9)  # win_every that never comes (--no-wins)
 LURE_CHASE_STYLE = {**ORBIT_STYLE, "lure_chase": True, "escalate": False, "provoke": False,
-	"win_every": NO_WINS}
+	"win_every": NO_WINS, "front_lure": True}  # front_lure: 10 Dec 2026, lure in front of the nose
 PREY_STYLES = ("lure_chase", "orbit", "classic")
 
 

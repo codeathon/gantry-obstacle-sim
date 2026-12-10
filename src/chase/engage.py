@@ -137,7 +137,18 @@ class EngageConfig:
 	# second phone-driven video chasing fell from 66% of frames at 300–400 mm to 22% at
 	# 400–500, and the one chase the ball outran (710 vs 410 mm/s) ended at ~440 mm.
 	chase_max_gap_mm: float = 380.0
-	chase_match_min_mm_s: float = 150.0  # beyond the cap, never slower than this  # flip direction when the path ahead comes this close to a wall
+	chase_match_min_mm_s: float = 150.0  # beyond the cap, never slower than this
+	# Front lure (rig owner, 10 Dec 2026): with the ferret's nose known (policy.head, set by the
+	# session from the tracker), the lure works in front of the nose — the ball sweeps across
+	# it ±front_sweep_deg, at the lure's ramping distance and speed — instead of circling the
+	# body, which put the ball behind the ferret 75% of the time. A ball further than
+	# front_side_deg from the nose's line goes round the body (never across the back) to the
+	# front first. Why: in the 10:23 video the ferret chased in the next 0.5 s 81% of the time
+	# after a moving ball ahead of its nose, 25% after one behind it, and retreated 4× as often.
+	front_lure: bool = False
+	front_sweep_deg: float = 40.0
+	front_sweep_s: float = 2.5  # one sweep left–right–left
+	front_side_deg: float = 100.0  # flip direction when the path ahead comes this close to a wall
 	seed: int | None = None
 
 	@property
@@ -420,8 +431,12 @@ class EngagePolicy:
 		top = c.gantry_speed_mm_s
 		if self.mode == "lure":
 			k = min(max((s.t - getattr(self, "_lure_t0", s.t)) / max(c.lure_ramp_s, 1e-3), 0.0), 1.0)
-			return self._ring(s, box, c.lure_far_mm + k * (c.lure_near_mm - c.lure_far_mm),
-				c.lure_slow_mm_s + k * (c.lure_fast_mm_s - c.lure_slow_mm_s))
+			radius = c.lure_far_mm + k * (c.lure_near_mm - c.lure_far_mm)
+			speed = c.lure_slow_mm_s + k * (c.lure_fast_mm_s - c.lure_slow_mm_s)
+			head = getattr(self, "head", None) if c.front_lure else None
+			if head is not None:
+				return self._front(s, box, head, radius, speed)
+			return self._ring(s, box, radius, speed)
 		far = s.gap_now > c.chase_max_gap_mm
 		if far:
 			self._chase_t0 = -1e9  # the break-away is over once the cap is reached
@@ -438,6 +453,41 @@ class EngagePolicy:
 		if far:
 			speed = min(speed, max(fsp, c.chase_match_min_mm_s))  # hold the gap; the ring pulls it in
 		return self._ring(s, box, c.orbit_radius_mm, speed)
+
+	def _front(self, s: _Scene, box: ArenaBounds, head, radius: float, speed: float) -> tuple[float, float]:
+		"""Lure in front of the nose. head = (nose, body centre), mm, as tracked (not predicted):
+		the nose is moved by the same lag prediction as the body. Ball in front → steer to a point
+		radius ahead of the nose, swept ±front_sweep_deg; ball to the side or behind → circle the
+		body toward the front, at least as far out as it is now."""
+		c = self.cfg
+		(nx, ny), (cx, cy) = head
+		hx, hy = nx - cx, ny - cy
+		hl = math.hypot(hx, hy)
+		if hl < 20.0:
+			return self._ring(s, box, radius, speed)  # no usable heading
+		hx, hy = hx / hl, hy / hl
+		nx, ny = nx + (s.fx - cx), ny + (s.fy - cy)  # predicted nose
+		bx, by = s.px - nx, s.py - ny
+		ang = math.atan2(hx * by - hy * bx, hx * bx + hy * by)  # ball's bearing off the nose line
+		if abs(ang) > math.radians(c.front_side_deg):
+			# Round the side it is on, toward the front: d turns the bearing toward the heading.
+			ux, uy = s.px - s.fx, s.py - s.fy
+			g = math.hypot(ux, uy) or 1.0
+			d = 1 if (hx * uy - hy * ux) < 0 else -1  # +1 turns the bearing up toward 0 (the front)
+			ux, uy = ux / g, uy / g
+			out = max(0.0, c.orbit_gain_per_s * (max(radius, c.orbit_radius_mm) - g))
+			vx, vy = -uy * d * speed + ux * out, ux * d * speed + uy * out
+			n = math.hypot(vx, vy) or 1.0
+			return vx * speed / n, vy * speed / n
+		sweep = math.radians(c.front_sweep_deg) * math.sin(2.0 * math.pi * s.t / max(c.front_sweep_s, 0.1))
+		tx = nx + radius * (hx * math.cos(sweep) - hy * math.sin(sweep))
+		ty = ny + radius * (hx * math.sin(sweep) + hy * math.cos(sweep))
+		tx = min(max(tx, box.x_min + c.orbit_wall_mm), box.x_max - c.orbit_wall_mm)
+		ty = min(max(ty, box.y_min + c.orbit_wall_mm), box.y_max - c.orbit_wall_mm)
+		dx, dy = tx - s.px, ty - s.py
+		dist = math.hypot(dx, dy) or 1.0
+		sp = min(speed, 3.0 * dist)  # Why 3/s: settle on the moving target without overshoot
+		return dx / dist * sp, dy / dist * sp
 
 	def _ring(self, s: _Scene, box: ArenaBounds, radius: float, speed: float) -> tuple[float, float]:
 		"""Circle the ferret at radius and speed (direction held / flipped by _orbit_dir)."""

@@ -248,6 +248,46 @@ class BallTracker:
 		self.bg = upd
 
 
+HEAD_END_MM = 60.0  # thickness is measured over the outline within this of each end
+HEAD_RUN_MM_S = 100.0  # faster than this, the end the ferret runs toward counts as the head
+HEAD_THRESH = 25.0  # grey levels darker than the floor that count as ferret for head finding
+
+
+def _body_ends(body, hit, ball_r_px: float, end_px: float):
+	"""(end a, end b, centre, thickness at a, thickness at b) of a body mask, tracker px; the
+	ball disc is filled in when it touches the body. None for a tiny mask."""
+	import cv2
+	import numpy as np
+
+	ys, xs = np.nonzero(body)
+	if len(xs) < 30:
+		return None
+	x0, y0 = int(xs.min()) - 2, int(ys.min()) - 2
+	crop = np.zeros((int(ys.max()) - y0 + 3, int(xs.max()) - x0 + 3), np.uint8)
+	crop[ys - y0, xs - x0] = 1
+	if hit is not None:
+		bx, by = hit[0] - x0, hit[1] - y0
+		r = ball_r_px * 1.6
+		if -r <= bx <= crop.shape[1] + r and -r <= by <= crop.shape[0] + r:
+			disc = np.zeros_like(crop)
+			cv2.circle(disc, (int(round(bx)), int(round(by))), int(round(r)), 1, -1)
+			if (disc & cv2.dilate(crop, np.ones((5, 5), np.uint8))).any():
+				crop |= disc
+	ys, xs = np.nonzero(crop)
+	pts = np.stack([xs, ys], 1).astype(float)
+	c = pts.mean(0)
+	a = pts[np.argmax(((pts - c) ** 2).sum(1))]
+	b = pts[np.argmax(((pts - a) ** 2).sum(1))]
+	dt = cv2.distanceTransform(crop, cv2.DIST_L2, 5)
+
+	def thick(e):
+		near = ((pts - e) ** 2).sum(1) < end_px * end_px
+		return float(dt[ys[near], xs[near]].mean())
+
+	off = np.array([x0, y0], float)
+	return tuple(a + off), tuple(b + off), tuple(c + off), thick(a), thick(b)
+
+
 def _clear_disc(mask, cx: float, cy: float, r: float, value: bool = False) -> None:
 	import numpy as np
 
@@ -301,6 +341,9 @@ class SceneTracker(BallTracker):
 		# Sign split: None until learned; then the ferret's sign (−1 darker than the floor).
 		self.split: int | None = None
 		self.ball_share = 1.0  # share of the ball's disc of the opposite sign
+		self.nose_mm = None  # ferret's nose / tail tip this frame (mm), from _head
+		self.tail_mm = None
+		self._head_prev = None  # (t, centre px, nose px)
 		self._fsign = np.zeros(3)  # Σ brighter share, Σ darker share, frames
 		self._bsign = np.zeros(3)
 
@@ -331,6 +374,7 @@ class SceneTracker(BallTracker):
 				mask[self._animal] = False
 		now = frame.host_time_ns * 1e-9
 		hit = self._pick(_blobs(mask), now, scale)
+		self._head(self._head_mask(diff), hit, now)
 		self._learn_sign(diff, hit)
 		self._learn_around(img, hit)
 		if hit is not None:
@@ -340,6 +384,54 @@ class SceneTracker(BallTracker):
 		ball = self.px_to_mm(hit[0] * self.step, hit[1] * self.step) if hit else None
 		f = self.ferret_prior
 		return ball, (self.px_to_mm(f[0] * self.step, f[1] * self.step) if f and self._animal is not None else None)
+
+	def _head_mask(self, diff):
+		"""The ferret for head finding: its blob, but only pixels HEAD_THRESH off the floor, and
+		closed rather than grown. Why: the blob's looser threshold (18) and 5×5 growth take in the
+		soft shadow and pad the thin tail until it reads as thick as the head (10 Dec 2026: the
+		nose went to the tail in ~5–10% of frames; with this mask, as checked by eye)."""
+		import cv2
+		import numpy as np
+
+		if self._animal is None:
+			return None
+		off = np.abs(diff) if self.split is None else self.split * diff  # split: the ferret's sign
+		strict = (off > max(self.thresh, HEAD_THRESH)).astype(np.uint8)
+		strict = cv2.morphologyEx(strict, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+		return (strict > 0) & self._animal
+
+	def _head(self, body, hit, now: float) -> None:
+		"""Nose and tail tip of the ferret's outline → self.nose_mm / self.tail_mm (None if no
+		ferret). The two far ends of the outline; the thicker end is the head (tail ~2 cm across,
+		head 4–5 cm), held firmly to the last frame's head and, when the ferret runs, to the end
+		it runs toward. A ball against the outline is filled in first (it cuts a hole that thins
+		the head). Measured on a stricter outline (_head_mask). On two 10 Dec 2026 videos (4,500
+		frames): agrees with an offline version checked by eye in 99% of frames; of the rest,
+		20 frames wrong (head at a wall, tail curled)."""
+		self.nose_mm = self.tail_mm = None
+		if body is None:
+			self._head_prev = None
+			return
+		ends = _body_ends(body, hit, self.r_px, HEAD_END_MM / self.gsd)
+		if ends is None:
+			return
+		a, b, c, ta, tb = ends
+		score = (ta - tb) / max(ta, tb, 1e-9)  # + : a is the thicker end
+		ax, ay = a[0] - b[0], a[1] - b[1]
+		n = math.hypot(ax, ay) or 1.0
+		pv = self._head_prev
+		if pv is not None and now > pv[0]:
+			vx, vy = (c[0] - pv[1][0]) / (now - pv[0]), (c[1] - pv[1][1]) / (now - pv[0])
+			sp = math.hypot(vx, vy)
+			if sp * self.gsd > HEAD_RUN_MM_S:
+				score += 0.6 * (vx * ax + vy * ay) / (sp * n)  # running toward a
+			# Why this firm (0.8 against thickness's usual 0.1–0.4): thickness is noisy frame to
+			# frame; a softer running average let the nose drift to the tail (10 Dec 2026 videos).
+			score += 0.8 if math.dist(a, pv[2]) < math.dist(b, pv[2]) else -0.8
+		nose, tail = (a, b) if score > 0 else (b, a)
+		self._head_prev = (now, c, nose)
+		self.nose_mm = self.px_to_mm(nose[0] * self.step, nose[1] * self.step)
+		self.tail_mm = self.px_to_mm(tail[0] * self.step, tail[1] * self.step)
 
 	def _learn_sign(self, diff, hit) -> None:
 		"""Count which way the ferret and the ball differ from the floor; once the ferret is
