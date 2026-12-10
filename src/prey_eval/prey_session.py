@@ -312,7 +312,10 @@ class PreySession:
 		ev = self.contact.update(tk.t, tk.me, bv, tk.ferret, self._cmd_mm_s, held)
 		if ev == "contact_start":
 			ep = self.contact.current
-			self.rig.sphero.set_led(255, 0, 0)  # Why: red while in contact, for the videos
+			# No colour change in contact (was red): on the mono camera a red ball reads at ~138/255
+			# against ~254 white, and the tracker lost it — 99.6% of unseen frames on 10 Dec 2026
+			# fell in contacts, which then could not end (ball unseen), so the ball stayed red until
+			# the 8 s 'not tracked' abort. The video label already marks contacts.
 			# Why every contact without the pause: the policy's catch hold is then the only
 			# thing that keeps the ball still under the ferret.
 			if self.policy is not None and (ep.kind == "catch" or not self.p.contact_pause):
@@ -320,7 +323,6 @@ class PreySession:
 			self.event("session", "contact_start", contact=ep.kind, ball_speed_mm_s=round(ep.ball_speed, 1),
 				toward_mm_s=round(ep.toward, 1), mode=self.policy.mode if self.policy else "still")
 		elif ev == "contact_end":
-			self.rig.sphero.set_led(255, 255, 255)
 			d = self.contact.episodes[-1].as_dict()
 			d["contact"] = d.pop("kind")
 			self.event("session", "contact_end", **d)
