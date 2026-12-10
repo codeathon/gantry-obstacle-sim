@@ -104,9 +104,15 @@ def _prey_args(p: argparse.ArgumentParser) -> None:
 		help="prey mode: camera frame → ball moving, s (default chase.sphero_prey.SPHERO_LAG_S)")
 	p.add_argument("--prey-set", action="append", default=[], metavar="FIELD=VALUE",
 		help="prey mode: policy override, e.g. tease_band_mm=250 or win_every=2,4 (repeatable)")
-	p.add_argument("--prey-style", choices=("orbit", "classic"), default="orbit",
-		help="prey mode: 'orbit' (default) circles the ferret at ~260 mm at its speed + 150 mm/s (200–560), "
+	p.add_argument("--prey-style", choices=("lure_chase", "orbit", "classic"), default="lure_chase",
+		help="prey mode: 'lure_chase' (default, 10 Dec 2026): ferret coming toward the ball → fast break-away and "
+			"fast circling; otherwise a lure ramping from gentle to bold over 6 s. 'orbit' circles the ferret at ~260 mm at its speed + 150 mm/s (200–560), "
 			"copied from the phone-driven video of 9 Dec 2026; 'classic' is the 8 Dec play modes")
+	w = p.add_mutually_exclusive_group()
+	w.add_argument("--wins", dest="wins", action="store_true", default=None,
+		help="prey mode: planned wins on — every 3–5 approaches the ball slows and lets the ferret catch it "
+			"(default on for orbit/classic, off for lure_chase)")
+	w.add_argument("--no-wins", dest="wins", action="store_false", help="prey mode: planned wins off")
 	p.add_argument("--prey-still", action="store_true",
 		help="prey mode control: the ball is never driven (no calibration); ferret, contacts and pushes are still scored")
 	p.add_argument("--ball-test", action="store_true",
@@ -200,13 +206,22 @@ def run_prey(a: argparse.Namespace, fp) -> dict:
 	a.run_id = time.strftime("%Y%m%d-%H%M%S") + ("-dry" if a.dry_run else "")
 	run_dir = results / "sphero_prey" / a.run_id
 	run_dir.mkdir(parents=True, exist_ok=True)
-	prey = PreyOptions(a.prey or 0.0, base, a.prey_lag_s or SPHERO_LAG_S, {"style": a.prey_style, **_prey_overrides(a.prey_set)}, drive=not a.prey_still,
+	prey = PreyOptions(a.prey or 0.0, base, a.prey_lag_s or SPHERO_LAG_S, {"style": a.prey_style, **_wins_override(a.wins), **_prey_overrides(a.prey_set)}, drive=not a.prey_still,
 		video_path=run_dir / "video.mp4" if a.save_video or a.ball_test else None, ball_test=a.ball_test, out_dir=run_dir,
 		contact_pause=a.contact_pause, held_nudge=not a.held_stop)
 	res = PreySession(rig, opts, prey).run()
 	run_dir, m = save_prey_run(results, prey_run_info(a, res, rig, fp.label), res, rig)
 	_print_prey(res, m, run_dir)
 	return m
+
+
+def _wins_override(wins: bool | None) -> dict:
+	"""--wins / --no-wins → win_every (None: the style's own default)."""
+	from chase.sphero_prey import NO_WINS, PREY_DEFAULTS
+
+	if wins is None:
+		return {}
+	return {"win_every": PREY_DEFAULTS["win_every"] if wins else NO_WINS}
 
 
 def _prey_overrides(items: list[str]) -> dict:

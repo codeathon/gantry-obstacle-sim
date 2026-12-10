@@ -83,11 +83,19 @@ ORBIT_STYLE = {
 	"orbit_max_mm_s": 620.0,
 	"yield_max_s": 2.0,  # planned win: slow down and let it catch for up to 2 s (was 4; rig owner, 9 Dec 2026)
 }
-PREY_STYLES = ("orbit", "classic")
+# Lure–chase (10 Dec 2026, the rig owner's simplified policy): the orbit settings plus a
+# two-state rule — ferret coming toward the ball → aggressive chase, anything else → a
+# lure that ramps from gentle to bold. See EngageConfig.lure_chase.
+# Why no planned wins: the rule is only "toward → chase, else lure"; a ball that stops to
+# let the ferret win would break it (win_every so large it never comes).
+NO_WINS = (10**9, 10**9)  # win_every that never comes (--no-wins)
+LURE_CHASE_STYLE = {**ORBIT_STYLE, "lure_chase": True, "escalate": False, "provoke": False,
+	"win_every": NO_WINS}
+PREY_STYLES = ("lure_chase", "orbit", "classic")
 
 
 def sphero_prey_config(base: EngageConfig, max_speed_mm_s: float, max_accel_mm_s2: float,
-		lag_s: float = SPHERO_LAG_S, style: str = "orbit", **overrides) -> EngageConfig:
+		lag_s: float = SPHERO_LAG_S, style: str = "lure_chase", **overrides) -> EngageConfig:
 	"""base: the ferret's numbers (profile, age band). Returns it with the ball as the toy.
 	style: 'orbit' (default since 9 Dec 2026) or 'classic' (the 8 Dec play modes)."""
 	if style not in PREY_STYLES:
@@ -95,6 +103,8 @@ def sphero_prey_config(base: EngageConfig, max_speed_mm_s: float, max_accel_mm_s
 	kw = dict(PREY_DEFAULTS)
 	if style == "orbit":
 		kw.update(ORBIT_STYLE)
+	elif style == "lure_chase":
+		kw.update(LURE_CHASE_STYLE)
 	kw.update(overrides)
 	kw["tease_speed_mm_s"] = min(kw["tease_speed_mm_s"], max_speed_mm_s)
 	kw["lure_speed_mm_s"] = min(kw["lure_speed_mm_s"], max_speed_mm_s)

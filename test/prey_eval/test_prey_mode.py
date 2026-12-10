@@ -274,6 +274,7 @@ def test_contact_pause_can_be_switched_off(tmp_path, pause) -> None:
 # ---- orbit style (9 Dec 2026, copied from the phone-driven video)
 
 def _orbit_policy(**kw) -> EngagePolicy:
+	kw.setdefault("style", "orbit")
 	p = EngagePolicy(replace(sphero_prey_config(_base(), 650.0, 600.0, **kw), seed=3))
 	p.mode = "orbit"
 	return p
@@ -287,8 +288,9 @@ def _sc(px, py, fx, fy, fvx=0.0, fvy=0.0, t=1.0):
 
 
 def test_orbit_is_the_default_and_classic_is_kept() -> None:
-	assert sphero_prey_config(_base(), 650.0, 600.0).orbit_radius_mm == 260.0
-	assert sphero_prey_config(_base(), 650.0, 600.0).yield_max_s == 2.0
+	assert sphero_prey_config(_base(), 650.0, 600.0).lure_chase  # default style since 10 Dec 2026
+	assert sphero_prey_config(_base(), 650.0, 600.0, style="orbit").orbit_radius_mm == 260.0
+	assert sphero_prey_config(_base(), 650.0, 600.0, style="orbit").yield_max_s == 2.0
 	assert sphero_prey_config(_base(), 650.0, 600.0, style="classic").yield_max_s == 4.0
 	assert sphero_prey_config(_base(), 650.0, 600.0, style="classic").orbit_radius_mm is None
 	with pytest.raises(ValueError):
@@ -431,3 +433,30 @@ def test_escalation_gentle_then_provoke_then_burst() -> None:
 	p.mode = "orbit"
 	assert math.hypot(*p._circle(_sc(760.0, 500.0, 500.0, 500.0, fvx=100.0, t=10.2), box)) == pytest.approx(450.0)
 	assert math.hypot(*p._circle(_sc(760.0, 500.0, 500.0, 500.0, t=12.0), box)) == pytest.approx(200.0)
+
+
+
+def test_lure_chase_toward_means_chase_else_a_ramping_lure() -> None:
+	"""Rig owner, 10 Dec 2026: toward → aggressive chase; away/still → lure ramp."""
+	from chase.bounds import ArenaBounds
+
+	box = ArenaBounds(0.0, 1000.0, 0.0, 1000.0)
+	p = _orbit_policy(style="lure_chase")
+	p.mode = "lure"
+	s0 = _sc(800.0, 500.0, 500.0, 500.0, fvx=-200.0, t=0.0)  # ferret walking away
+	assert p._lure_chase_mode(s0) == "lure"
+	p.mode = "lure"
+	slow = math.hypot(*p._lure_chase_cmd(_sc(800.0, 500.0, 500.0, 500.0, t=0.1), box))
+	p._lure_t0 = 0.0
+	fast = math.hypot(*p._lure_chase_cmd(_sc(800.0, 500.0, 500.0, 500.0, t=6.0), box))
+	assert slow < 150.0 and fast == pytest.approx(450.0)  # ramps 120 → 450 over 6 s
+	# Ferret turns toward the ball → chase: full speed straight away from it at once.
+	s1 = _sc(600.0, 500.0, 300.0, 500.0, fvx=150.0, t=7.0)  # open floor ahead of the ball
+	assert p._lure_chase_mode(s1) == "chase"
+	p.mode = "chase"
+	vx, vy = p._lure_chase_cmd(s1, box)
+	assert vx == pytest.approx(650.0) and abs(vy) < 1.0
+	# After the break-away it circles fast; 1 s after the ferret stops coming → lure again.
+	p.mode = "chase"
+	assert math.hypot(*p._lure_chase_cmd(_sc(560.0, 500.0, 300.0, 500.0, t=7.8), box)) >= 450.0
+	assert p._lure_chase_mode(_sc(560.0, 500.0, 300.0, 500.0, t=8.1)) == "lure"

@@ -118,7 +118,20 @@ class EngageConfig:
 	interest_mm_s: float = 80.0  # ferret speed …
 	interest_toward_mm_s: float = 60.0  # … and this much toward the ball = interested
 	boost_s: float = 1.0  # after interest shows: circle at least boost_mm_s this long
-	boost_mm_s: float = 450.0  # flip direction when the path ahead comes this close to a wall
+	boost_mm_s: float = 450.0
+	# Lure–chase (rig owner, 10 Dec 2026; the 'lure_chase' prey style): watch the ferret all
+	# the time. Moving toward the ball → chase: break away at full speed, then circle fast.
+	# Anything else (away, still, sideways) → lure: a ramp from gentle to bold over
+	# lure_ramp_s — closer (lure_far → lure_near) and faster (lure_slow → lure_fast).
+	lure_chase: bool = False
+	lure_ramp_s: float = 6.0
+	lure_far_mm: float = 250.0
+	lure_near_mm: float = 130.0
+	lure_slow_mm_s: float = 120.0
+	lure_fast_mm_s: float = 450.0
+	chase_break_s: float = 0.6  # straight away from the ferret at full speed, then circle
+	chase_floor_mm_s: float = 450.0  # circling in a chase never slower than this
+	chase_hold_s: float = 1.0  # stay in chase this long after the ferret last came toward it  # flip direction when the path ahead comes this close to a wall
 	seed: int | None = None
 
 	@property
@@ -356,6 +369,8 @@ class EngagePolicy:
 		(away at ~330 mm/s) when the ferret closed at > 300 mm/s from ~300 mm."""
 		c = self.cfg
 		r = c.orbit_radius_mm
+		if c.lure_chase:
+			return self._lure_chase_mode(s)
 		if self._ferret_chasing(s) or (c.escalate and self._ferret_interested(s)):
 			self._on_interest(s)
 		if s.closing >= c.urgent_closing_mm_s and s.gap < r + c.tease_band_mm:
@@ -374,6 +389,55 @@ class EngagePolicy:
 	def _ferret_chasing(s: _Scene) -> bool:
 		"""Ferret running (> 150 mm/s) and > 100 mm/s of it toward the ball (the video's test)."""
 		return ferret_chasing(s.fx, s.fy, s.fvx, s.fvy, s.px, s.py)
+
+	def _lure_chase_mode(self, s: _Scene) -> str:
+		"""'chase' while the ferret comes toward the ball (and chase_hold_s after), else
+		'lure'; 'evade' when it closes fast and near (the hard escape, as in orbit style)."""
+		c = self.cfg
+		state = getattr(self, "_lc_state", None)
+		if self._ferret_interested(s):
+			self._last_toward_t = s.t
+		if s.t - getattr(self, "_last_toward_t", -1e9) < c.chase_hold_s:
+			if state != "chase":
+				self._chase_t0, self._lc_state = s.t, "chase"
+			if s.closing >= c.urgent_closing_mm_s and s.gap < c.orbit_radius_mm + c.tease_band_mm:
+				return "evade"
+			return "chase"
+		if state != "lure":
+			self._lure_t0, self._lc_state = s.t, "lure"  # the ramp starts from gentle each time
+		return "lure"
+
+	def _lure_chase_cmd(self, s: _Scene, box: ArenaBounds) -> tuple[float, float]:
+		"""Lure: circle at a radius and speed that ramp from gentle to bold. Chase: straight
+		away at full speed for chase_break_s, then circle at orbit radius, fast."""
+		c = self.cfg
+		top = c.gantry_speed_mm_s
+		if self.mode == "lure":
+			k = min(max((s.t - getattr(self, "_lure_t0", s.t)) / max(c.lure_ramp_s, 1e-3), 0.0), 1.0)
+			return self._ring(s, box, c.lure_far_mm + k * (c.lure_near_mm - c.lure_far_mm),
+				c.lure_slow_mm_s + k * (c.lure_fast_mm_s - c.lure_slow_mm_s))
+		if s.t - getattr(self, "_chase_t0", -1e9) < c.chase_break_s:
+			ux, uy = s.px - s.fx, s.py - s.fy
+			g = math.hypot(ux, uy) or 1.0
+			ux, uy = ux / g, uy / g
+			if _room(s.px + ux * 150.0, s.py + uy * 150.0, box) < c.orbit_wall_mm:
+				d = self._orbit_dir(s, box, ux, uy, top)
+				ux, uy = -uy * d, ux * d  # wall behind the ball: break away sideways instead
+			return ux * top, uy * top
+		fsp = math.hypot(s.fvx, s.fvy)
+		return self._ring(s, box, c.orbit_radius_mm, min(max(fsp + c.orbit_extra_mm_s, c.chase_floor_mm_s), c.orbit_max_mm_s, top))
+
+	def _ring(self, s: _Scene, box: ArenaBounds, radius: float, speed: float) -> tuple[float, float]:
+		"""Circle the ferret at radius and speed (direction held / flipped by _orbit_dir)."""
+		c = self.cfg
+		ux, uy = s.px - s.fx, s.py - s.fy
+		g = math.hypot(ux, uy) or 1.0
+		ux, uy = ux / g, uy / g
+		d = self._orbit_dir(s, box, ux, uy, speed)
+		radial = max(-speed, min(speed, c.orbit_gain_per_s * (radius - g)))  # + = outward
+		vx, vy = -uy * d * speed + ux * radial, ux * d * speed + uy * radial
+		n = math.hypot(vx, vy) or 1.0
+		return vx * speed / n, vy * speed / n
 
 	def _ferret_interested(self, s: _Scene) -> bool:
 		"""Ferret moving toward the ball (softer than chasing: a walk toward it counts)."""
@@ -518,6 +582,8 @@ class EngagePolicy:
 			return 0.0, 0.0
 		if self.mode == "yield":
 			return self._yield(s, box)
+		if c.lure_chase and self.mode in ("lure", "chase"):
+			return self._lure_chase_cmd(s, box)
 		if self.mode == "provoke":
 			return self._provoke_cmd(s, box)
 		if self.mode in ("orbit", "lure", "gentle") and c.orbit_radius_mm is not None:
