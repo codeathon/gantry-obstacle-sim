@@ -42,6 +42,8 @@ MAX_BALL_MM_S = 1500.0  # faster than any Sphero rolls (Mini 1 m/s spec)
 HIDDEN_HOLD_S = 5.0  # after the ball vanishes, look for it only near where it was this long
 VEL_WINDOW_S = 0.1
 SYNC_FLASHES = 3
+LOST_NEAR_MM = 400.0  # ferret this close to where the ball was last seen: it has the ball
+LOST_WITH_FERRET_S = 30.0  # then wait this long before 'not tracked' ends the trial
 HELD_NUDGE_MM_S = 350.0  # push away from the ferret while the ball is hidden against it
 HELD_ON_S, HELD_BURST_S, HELD_TURN_DEG = 0.4, 0.6, 50.0
 TRIM_KEEP_SAMPLES = 400  # ~2 s of straight rolling at 200 fps
@@ -306,6 +308,13 @@ class PreySession:
 		return self._drive(t, away + turn, HELD_NUDGE_MM_S)
 
 	def _lost(self, tk: Tick):
+		# Why longer next to the ferret (rig trial 10 Dec 2026, 12:24): the ferret lay over the
+		# ball at the bottom wall, at the edge of the camera's view; the ball was with it, not
+		# lost, and the 8 s limit ended the trial. With the ferret near where the ball was last
+		# seen, wait LOST_WITH_FERRET_S (still nudging) before giving up.
+		f = self._ferret
+		near = f is not None and self._me is not None and math.hypot(f.x_mm - self._me[0], f.y_mm - self._me[1]) < LOST_NEAR_MM
+		self.lost.abort_s = LOST_WITH_FERRET_S if near else self.o.lost_abort_s
 		sent, ev = self.lost.lost(tk.t, self._me, FAR, False)
 		self._cmd_mm_s, self._stopped = 0.0, True
 		if ev:

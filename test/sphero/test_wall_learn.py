@@ -51,3 +51,15 @@ def test_mid_floor_stall_is_not_a_wall():
 	wl = WallLearner((101.0, 101.0, 1040.5, 836.1))
 	assert not wl.stalled(1.0, 589.8, 512.9, 0.0)  # run 3's false wall
 	assert wl.box == (101.0, 101.0, 1040.5, 836.1)
+
+
+
+def test_diagonal_stall_moves_only_the_near_edge() -> None:
+	"""Rig trial 10 Dec 2026: right wall, heading down-right, ball at mid height."""
+	from sphero.wall_learn import _pull_edge
+
+	box = (101.0, 101.0, 1040.5, 836.1)
+	new = _pull_edge(box, 976.8, 500.3, 40.0)
+	assert new is not None and new[2] == 976.8 and new[3] == 836.1  # bottom edge untouched
+	corner = _pull_edge(box, 1000.0, 800.0, 45.0)
+	assert corner == (101.0, 101.0, 1000.0, 800.0)

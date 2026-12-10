@@ -50,8 +50,8 @@ class WallLearner:
 
 
 def _pull_edge(box: Box, x: float, y: float, course_deg: float) -> Box | None:
-	"""Move the box edge the course points at in to the ball's position (both edges for a
-	diagonal into a corner). None if that would leave a side under MIN_SIDE_MM."""
+	"""Move the box edge the course points at in to the ball's position, if the ball is near that
+	edge (both edges for a diagonal into a corner). None if that would leave a side under MIN_SIDE_MM."""
 	a = math.radians(course_deg)
 	ux, uy = math.cos(a), math.sin(a)
 	x0, y0, x1, y1 = box
@@ -59,13 +59,16 @@ def _pull_edge(box: Box, x: float, y: float, course_deg: float) -> Box | None:
 		or (uy > 0.38 and y1 - y < NEAR_EDGE_MM) or (uy < -0.38 and y - y0 < NEAR_EDGE_MM)
 	if not near:
 		return None
-	if ux > 0.38:
+	# Why each edge only when the ball is near it (rig trial 10 Dec 2026): a stall at the right
+	# wall heading down-right also pulled the bottom edge up to the ball's y (500 mm, mid-arena),
+	# halving the arena for the rest of the trial. A corner still moves both edges.
+	if ux > 0.38 and x1 - x < NEAR_EDGE_MM:
 		x1 = min(x1, x)
-	elif ux < -0.38:
+	elif ux < -0.38 and x - x0 < NEAR_EDGE_MM:
 		x0 = max(x0, x)
-	if uy > 0.38:
+	if uy > 0.38 and y1 - y < NEAR_EDGE_MM:
 		y1 = min(y1, y)
-	elif uy < -0.38:
+	elif uy < -0.38 and y - y0 < NEAR_EDGE_MM:
 		y0 = max(y0, y)
 	new = (x0, y0, x1, y1)
 	# Why keep an unchanged box: the ball can overshoot the soft wall and pin there; it

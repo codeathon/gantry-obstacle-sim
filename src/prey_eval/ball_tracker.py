@@ -250,6 +250,9 @@ class BallTracker:
 
 HEAD_END_MM = 60.0  # thickness is measured over the outline within this of each end
 HEAD_RUN_MM_S = 100.0  # faster than this, the end the ferret runs toward counts as the head
+HEAD_KEEP = 0.5  # evidence total held for the current head; flips at -HEAD_KEEP
+HEAD_FLIP_S = 0.5  # evidence of 1 a frame moves the total by 1 per this long (~0.5 s to flip)
+HEAD_VEL_S = 0.1  # body velocity for that is smoothed over about this long
 HEAD_THRESH = 25.0  # grey levels darker than the floor that count as ferret for head finding
 
 
@@ -344,6 +347,8 @@ class SceneTracker(BallTracker):
 		self.nose_mm = None  # ferret's nose / tail tip this frame (mm), from _head
 		self.tail_mm = None
 		self._head_prev = None  # (t, centre px, nose px)
+		self._head_v = (0.0, 0.0)  # smoothed body velocity, tracker px/s
+		self._head_acc = 0.0  # running evidence for the current head (_head_score)
 		self._fsign = np.zeros(3)  # Σ brighter share, Σ darker share, frames
 		self._bsign = np.zeros(3)
 
@@ -395,43 +400,75 @@ class SceneTracker(BallTracker):
 
 		if self._animal is None:
 			return None
-		off = np.abs(diff) if self.split is None else self.split * diff  # split: the ferret's sign
+		# Why a box round the ferret: closing the whole frame cost ~1.5 ms a frame, and the rig
+		# fell from 199 to ~155 frames/s (10 Dec 2026).
+		x, y, w, h = cv2.boundingRect(self._animal.astype(np.uint8))
+		if w == 0 or h == 0:
+			return None
+		d = diff[y:y + h, x:x + w]
+		off = np.abs(d) if self.split is None else self.split * d  # split: the ferret's sign
 		strict = (off > max(self.thresh, HEAD_THRESH)).astype(np.uint8)
 		strict = cv2.morphologyEx(strict, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-		return (strict > 0) & self._animal
+		return (strict > 0) & self._animal[y:y + h, x:x + w], (x, y)
 
 	def _head(self, body, hit, now: float) -> None:
 		"""Nose and tail tip of the ferret's outline → self.nose_mm / self.tail_mm (None if no
 		ferret). The two far ends of the outline; the thicker end is the head (tail ~2 cm across,
-		head 4–5 cm), held firmly to the last frame's head and, when the ferret runs, to the end
-		it runs toward. A ball against the outline is filled in first (it cuts a hole that thins
+		head 4–5 cm), with the end it runs toward; evidence is summed over time so the head
+		flips only on steady evidence (_head_score). A ball against the outline is filled in first (it cuts a hole that thins
 		the head). Measured on a stricter outline (_head_mask). On two 10 Dec 2026 videos (4,500
 		frames): agrees with an offline version checked by eye in 99% of frames; of the rest,
 		20 frames wrong (head at a wall, tail curled)."""
 		self.nose_mm = self.tail_mm = None
 		if body is None:
-			self._head_prev = None
+			self._head_prev, self._head_v = None, (0.0, 0.0)
 			return
-		ends = _body_ends(body, hit, self.r_px, HEAD_END_MM / self.gsd)
+		body, (bx0, by0) = body
+		local = None if hit is None else (hit[0] - bx0, hit[1] - by0)
+		ends = _body_ends(body, local, self.r_px, HEAD_END_MM / self.gsd)
+		if ends is not None:
+			sh = lambda p: (p[0] + bx0, p[1] + by0)  # box → frame px
+			ends = (sh(ends[0]), sh(ends[1]), sh(ends[2]), ends[3], ends[4])
 		if ends is None:
 			return
 		a, b, c, ta, tb = ends
-		score = (ta - tb) / max(ta, tb, 1e-9)  # + : a is the thicker end
-		ax, ay = a[0] - b[0], a[1] - b[1]
-		n = math.hypot(ax, ay) or 1.0
 		pv = self._head_prev
-		if pv is not None and now > pv[0]:
-			vx, vy = (c[0] - pv[1][0]) / (now - pv[0]), (c[1] - pv[1][1]) / (now - pv[0])
-			sp = math.hypot(vx, vy)
-			if sp * self.gsd > HEAD_RUN_MM_S:
-				score += 0.6 * (vx * ax + vy * ay) / (sp * n)  # running toward a
-			# Why this firm (0.8 against thickness's usual 0.1–0.4): thickness is noisy frame to
-			# frame; a softer running average let the nose drift to the tail (10 Dec 2026 videos).
-			score += 0.8 if math.dist(a, pv[2]) < math.dist(b, pv[2]) else -0.8
-		nose, tail = (a, b) if score > 0 else (b, a)
+		if pv is not None and math.dist(b, pv[2]) < math.dist(a, pv[2]):
+			a, b, ta, tb = b, a, tb, ta  # a = the end nearest the last frame's nose
+		keep = self._head_score(a, b, c, ta, tb, now) > 0
+		nose, tail = (a, b) if keep else (b, a)
 		self._head_prev = (now, c, nose)
 		self.nose_mm = self.px_to_mm(nose[0] * self.step, nose[1] * self.step)
 		self.tail_mm = self.px_to_mm(tail[0] * self.step, tail[1] * self.step)
+
+	def _head_score(self, a, b, c, ta: float, tb: float, now: float) -> float:
+		"""Running evidence that end a (not b) is the head; > 0 keeps a. a is the end nearest
+		the last frame's nose. Each frame adds this frame's evidence (thickness, and the running
+		direction above HEAD_RUN_MM_S) over HEAD_FLIP_S; the head flips only once the total
+		passes -HEAD_KEEP. Why (10 Dec 2026 trials): a fixed 0.8 hold to the last frame kept a
+		wrong head for up to 3 s (ferret at a wall), and a decisive running cue flipped it to
+		the tail whenever the ferret backed up; steady evidence now flips it in ~0.3–1 s."""
+		pv = self._head_prev
+		ev = (ta - tb) / max(ta, tb, 1e-9)  # + : a is the thicker end
+		if pv is None or now <= pv[0]:
+			self._head_acc = HEAD_KEEP if ev >= 0 else -HEAD_KEEP
+			return self._head_acc
+		dt = now - pv[0]
+		k = 1.0 - math.exp(-dt / HEAD_VEL_S)  # body velocity smoothed over ~HEAD_VEL_S
+		vx = (1.0 - k) * self._head_v[0] + k * (c[0] - pv[1][0]) / dt
+		vy = (1.0 - k) * self._head_v[1] + k * (c[1] - pv[1][1]) / dt
+		self._head_v = (vx, vy)
+		sp = math.hypot(vx, vy)
+		if sp * self.gsd > HEAD_RUN_MM_S:
+			n = math.hypot(a[0] - b[0], a[1] - b[1]) or 1.0
+			ev += 0.6 * (vx * (a[0] - b[0]) + vy * (a[1] - b[1])) / (sp * n)  # running toward a
+		acc = min(HEAD_KEEP, self._head_acc + ev * dt / HEAD_FLIP_S)
+		if acc < -HEAD_KEEP:
+			acc = HEAD_KEEP  # flipped: b is the head from now on, fully believed
+			self._head_acc = -acc
+			return -1.0
+		self._head_acc = acc
+		return 1.0
 
 	def _learn_sign(self, diff, hit) -> None:
 		"""Count which way the ferret and the ball differ from the floor; once the ferret is
