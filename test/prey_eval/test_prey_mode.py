@@ -350,7 +350,7 @@ def test_provoke_cycle_approach_linger_dart() -> None:
 	from chase.bounds import ArenaBounds
 
 	box = ArenaBounds(0.0, 1000.0, 0.0, 1000.0)
-	p = _orbit_policy()
+	p = _orbit_policy(escalate=False)  # provoke alone (no gentle stage first)
 	s = _sc(800.0, 500.0, 500.0, 500.0, t=5.0)  # ferret idle, 300 mm off
 	assert p._orbit_mode(s) == "provoke" and p._provoke["phase"] == "approach"
 	vx, _ = p._provoke_cmd(s, box)
@@ -365,7 +365,7 @@ def test_provoke_cycle_approach_linger_dart() -> None:
 
 
 def test_provoke_stops_when_the_ferret_chases() -> None:
-	p = _orbit_policy()
+	p = _orbit_policy(escalate=False)  # provoke alone (no gentle stage first)
 	p._orbit_mode(_sc(800.0, 500.0, 500.0, 500.0, t=5.0))
 	assert p._provoke is not None
 	assert p._orbit_mode(_sc(800.0, 500.0, 500.0, 500.0, fvx=300.0, t=5.1)) != "provoke"
@@ -411,3 +411,23 @@ def test_still_ball_is_not_learned_away_after_a_miss() -> None:
 	tr.thresh = th
 	hit, _ = tr.update_scene(_img_frame(ball, 2.0))
 	assert hit is not None and abs(hit[0] - 200.0) < 4.0
+
+
+def test_escalation_gentle_then_provoke_then_burst() -> None:
+	"""Rig owner, 10 Dec 2026: idle ferret → gentle lure 5–8 s → provoke; interest → burst."""
+	from chase.bounds import ArenaBounds
+
+	box = ArenaBounds(0.0, 1000.0, 0.0, 1000.0)
+	p = _orbit_policy()
+	p._last_chase_t = 0.0
+	assert p._orbit_mode(_sc(800.0, 500.0, 500.0, 500.0, t=1.0)) == "orbit"  # within idle 1.5 s
+	assert p._orbit_mode(_sc(800.0, 500.0, 500.0, 500.0, t=2.0)) == "gentle"
+	p.mode = "gentle"
+	vx, vy = p._circle(_sc(800.0, 500.0, 500.0, 500.0, t=2.0), box)
+	assert math.hypot(vx, vy) == pytest.approx(120.0) and vx < 0.0  # slow, creeping in to 250 mm
+	assert p._orbit_mode(_sc(800.0, 500.0, 500.0, 500.0, t=10.0)) == "provoke"  # 5–8 s on
+	# Ferret walks toward the ball → no more luring; the next circling bursts to 450 mm/s.
+	assert p._orbit_mode(_sc(800.0, 500.0, 500.0, 500.0, fvx=100.0, t=10.1)) == "orbit"
+	p.mode = "orbit"
+	assert math.hypot(*p._circle(_sc(760.0, 500.0, 500.0, 500.0, fvx=100.0, t=10.2), box)) == pytest.approx(450.0)
+	assert math.hypot(*p._circle(_sc(760.0, 500.0, 500.0, 500.0, t=12.0), box)) == pytest.approx(200.0)

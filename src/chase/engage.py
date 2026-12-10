@@ -106,7 +106,19 @@ class EngageConfig:
 	provoke_linger_s: tuple[float, float] = (0.3, 1.0)
 	provoke_dart_mm_s: tuple[float, float] = (350.0, 550.0)
 	provoke_dart_s: tuple[float, float] = (1.0, 2.0)
-	provoke_rest_s: tuple[float, float] = (0.5, 1.5)  # circling before the next provoke  # flip direction when the path ahead comes this close to a wall
+	provoke_rest_s: tuple[float, float] = (0.5, 1.5)  # circling before the next provoke
+	# Escalation (rig owner, 10 Dec 2026): a ferret showing no interest for provoke_idle_s
+	# first gets a gentle lure — the ball creeps in to gentle_near_mm and circles slowly —
+	# for gentle_s; still no interest → the provoke cycle above, repeated until it comes.
+	# Interest (ferret moving toward the ball) → back to orbit, with a speed burst.
+	escalate: bool = False
+	gentle_s: tuple[float, float] = (5.0, 8.0)
+	gentle_near_mm: float = 250.0
+	gentle_mm_s: float = 120.0
+	interest_mm_s: float = 80.0  # ferret speed …
+	interest_toward_mm_s: float = 60.0  # … and this much toward the ball = interested
+	boost_s: float = 1.0  # after interest shows: circle at least boost_mm_s this long
+	boost_mm_s: float = 450.0  # flip direction when the path ahead comes this close to a wall
 	seed: int | None = None
 
 	@property
@@ -344,13 +356,15 @@ class EngagePolicy:
 		(away at ~330 mm/s) when the ferret closed at > 300 mm/s from ~300 mm."""
 		c = self.cfg
 		r = c.orbit_radius_mm
-		chasing = self._ferret_chasing(s)
-		if chasing:
-			self._last_chase_t, self._provoke = s.t, None
+		if self._ferret_chasing(s) or (c.escalate and self._ferret_interested(s)):
+			self._on_interest(s)
 		if s.closing >= c.urgent_closing_mm_s and s.gap < r + c.tease_band_mm:
 			self._provoke = None
 			return "evade"
-		if c.provoke and self._provoke_step(s):
+		stage = self._lure_stage(s) if c.escalate else "provoke"
+		if stage == "gentle":
+			return "gentle"
+		if stage == "provoke" and c.provoke and self._provoke_step(s):
 			return "provoke"
 		if s.gap > r + c.lure_beyond_mm:
 			return "lure"
@@ -361,12 +375,40 @@ class EngagePolicy:
 		"""Ferret running (> 150 mm/s) and > 100 mm/s of it toward the ball (the video's test)."""
 		return ferret_chasing(s.fx, s.fy, s.fvx, s.fvy, s.px, s.py)
 
+	def _ferret_interested(self, s: _Scene) -> bool:
+		"""Ferret moving toward the ball (softer than chasing: a walk toward it counts)."""
+		c = self.cfg
+		g = s.gap or 1.0
+		toward = (s.fvx * (s.px - s.fx) + s.fvy * (s.py - s.fy)) / g
+		return math.hypot(s.fvx, s.fvy) > c.interest_mm_s and toward > c.interest_toward_mm_s
+
+	def _on_interest(self, s: _Scene) -> None:
+		"""The ferret came: end any lure; if the ball was luring, burst into the chase.
+		Why the burst (rig owner, 10 Dec 2026): a slow ball must speed up once the ferret comes."""
+		if getattr(self, "_idle_stage", None) is not None or getattr(self, "_provoke", None) is not None:
+			self._boost_until = s.t + self.cfg.boost_s
+		self._last_chase_t, self._provoke, self._idle_stage = s.t, None, None
+
+	def _lure_stage(self, s: _Scene) -> str | None:
+		"""No interest for provoke_idle_s → 'gentle' for gentle_s, then 'provoke' until the
+		ferret comes (None while it is interested or within provoke_idle_s of it)."""
+		c = self.cfg
+		idle = s.t - getattr(self, "_last_chase_t", -1e9)
+		if idle < c.provoke_idle_s:
+			self._idle_stage = None
+			return None
+		if getattr(self, "_idle_stage", None) is None:
+			self._idle_stage = s.t + self.rng.uniform(*c.gentle_s)  # gentle ends here
+			self._provoke_rest = -1.0
+		return "gentle" if s.t < self._idle_stage else "provoke"
+
 	def _provoke_step(self, s: _Scene) -> bool:
 		"""Advance the provoke cycle (approach → linger → dart → rest); True while it drives."""
 		c, rng = self.cfg, self.rng
 		pv = getattr(self, "_provoke", None)
 		if pv is None:
-			if s.t - getattr(self, "_last_chase_t", -1e9) < c.provoke_idle_s or s.t < getattr(self, "_provoke_rest", -1.0):
+			idle_ok = c.escalate or s.t - getattr(self, "_last_chase_t", -1e9) >= c.provoke_idle_s
+			if not idle_ok or s.t < getattr(self, "_provoke_rest", -1.0):
 				return False
 			# Why a random side: come at the ferret from a new angle each time, not head-on.
 			self._provoke = pv = {"phase": "approach", "until": s.t + c.provoke_approach_max_s,
@@ -380,7 +422,8 @@ class EngagePolicy:
 			self._provoke = None
 			# Why rest: circle a while so a ferret that did not bite sees prey, not a loop.
 			self._provoke_rest = s.t + rng.uniform(*c.provoke_rest_s)
-			self._last_chase_t = s.t  # the idle clock starts again after each provoke
+			if not c.escalate:
+				self._last_chase_t = s.t  # the idle clock starts again after each provoke
 			return False
 		return True
 
@@ -477,7 +520,7 @@ class EngagePolicy:
 			return self._yield(s, box)
 		if self.mode == "provoke":
 			return self._provoke_cmd(s, box)
-		if self.mode in ("orbit", "lure") and c.orbit_radius_mm is not None:
+		if self.mode in ("orbit", "lure", "gentle") and c.orbit_radius_mm is not None:
 			return self._circle(s, box)
 		self._update_play(s.t)
 		cap = {"evade": min(c.evade_speed_mm_s, c.gantry_speed_mm_s), "recover": c.tease_speed_mm_s,
@@ -519,8 +562,11 @@ class EngagePolicy:
 		ux, uy = s.px - s.fx, s.py - s.fy
 		g = math.hypot(ux, uy) or 1.0
 		ux, uy = ux / g, uy / g
+		radius = c.gentle_near_mm if self.mode == "gentle" else c.orbit_radius_mm
 		if self.mode == "lure":
 			speed = c.lure_speed_mm_s
+		elif self.mode == "gentle":
+			speed = c.gentle_mm_s
 		else:
 			fsp = math.hypot(s.fvx, s.fvy)
 			speed = min(max(fsp + c.orbit_extra_mm_s, c.orbit_min_mm_s), c.orbit_max_mm_s, c.gantry_speed_mm_s)
@@ -528,8 +574,10 @@ class EngagePolicy:
 			# only on a slowed toy); the speed falls off over orbit_slow_band_mm.
 			near = (g - c.clearance) / max(c.orbit_slow_band_mm, 1.0)
 			speed = max(min(speed, c.slow_mm_s + (speed - c.slow_mm_s) * max(near, 0.0)), 0.0)
+			if s.t < getattr(self, "_boost_until", -1.0):
+				speed = max(speed, min(c.boost_mm_s, c.gantry_speed_mm_s))
 		d = self._orbit_dir(s, box, ux, uy, speed)
-		radial = max(-speed, min(speed, c.orbit_gain_per_s * (c.orbit_radius_mm - g)))  # + = outward
+		radial = max(-speed, min(speed, c.orbit_gain_per_s * (radius - g)))  # + = outward
 		vx, vy = -uy * d * speed + ux * radial, ux * d * speed + uy * radial
 		n = math.hypot(vx, vy) or 1.0
 		return vx * speed / n, vy * speed / n
