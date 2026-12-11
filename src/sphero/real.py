@@ -97,6 +97,10 @@ class Spherov2Driver:
 		self._thread: threading.Thread | None = None
 		self.acks: deque[tuple[float, float]] = deque(maxlen=5000)  # (posted, acknowledged) s
 		self._posted = 0.0
+		self._posted_wall = 0.0
+		# Why: (posted, send start, send done, heading, speed) in wall-clock s, the rig's clock,
+		# so a trial can split its loop delay into waiting for the BLE slot and the send itself.
+		self.sends: deque[tuple[float, float, float, int, int]] = deque(maxlen=20000)
 		self.errors = 0
 
 	def connect(self) -> None:
@@ -140,6 +144,7 @@ class Spherov2Driver:
 		with self._lock:
 			self._want = (int(round(heading_deg)) % 360, max(0, min(255, int(round(speed)))))
 			self._posted = time.monotonic()
+			self._posted_wall = time.time()
 		self._wake.set()
 
 	def stop(self) -> None:
@@ -161,13 +166,16 @@ class Spherov2Driver:
 			self._wake.clear()
 			with self._lock:
 				want, posted, led, self._led = self._want, self._posted, self._led, None
+				posted_wall = self._posted_wall
 			now = time.monotonic()
 			try:
 				if led is not None:
 					self._util.set_main_led(self._toy, *led, is_user_color=False)
 				if want != sent or (want[1] > 0 and now - last_send > self.KEEPALIVE_S):
+					t_send = time.time()
 					self._util.roll_start(self._toy, *want)
 					self.acks.append((posted, time.monotonic()))
+					self.sends.append((posted_wall, t_send, time.time(), *want))
 					sent, last_send = want, time.monotonic()
 				if now - last_batt > self.BATTERY_PERIOD_S:
 					self._read_battery()

@@ -241,12 +241,26 @@ def _prey_overrides(items: list[str]) -> dict:
 	return out
 
 
+def _print_loop(lt: dict) -> None:
+	"""Camera drops and BLE sends (logged from 11 Dec 2026)."""
+	if lt.get("frames_lost_before_pc") is not None:
+		print(f"camera frames: {lt['frames_lost_before_pc']} lost before the PC, "
+			f"{lt['frames_skipped_by_pc']} skipped while the PC was busy")
+	elif lt.get("frames_missing") is not None:
+		print(f"camera frames: {lt['frames_missing']} missing between processed frames")
+	if lt.get("ble_sends"):
+		w, d = lt["ble_wait_ms"], lt["ble_send_ms"]
+		print(f"bluetooth: {lt['ble_sends']} sends ({lt['ble_sends_per_s']}/s), wait for slot median {w['p50']:.0f} ms, "
+			f"send median {d['p50']:.0f} ms")
+
+
 def _print_prey(res, m: dict, run_dir: Path) -> None:
 	print(f"\nrun → {run_dir}")
 	if res.abort:
 		print(f"ABORTED: {res.abort}")
 	print(f"camera: {m.get('frames_per_s')} frames/s handled by the loop (camera reports "
 		f"{(m.get('run') or {}).get('camera_fps_reported', 'n/a')} fps)")
+	_print_loop(m.get("loop_timing") or {})
 	if m.get("ball_test"):
 		_print_ball_test(m["ball_test"])
 	v = (m.get("run") or {}).get("video")

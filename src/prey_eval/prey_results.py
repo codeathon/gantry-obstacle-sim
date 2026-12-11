@@ -18,6 +18,7 @@ from pathlib import Path
 from characterize.recorder import _git_commit
 from prey_eval.engagement import CONTACT_MM, NEAR_MM, PLAY_MM
 from prey_eval.record import write_events
+from prey_eval.series import pct
 
 MAX_GAP_S = 0.5
 CHASE_MM_S, CHASE_MIN_S = 100.0, 0.3
@@ -103,13 +104,46 @@ def save_prey_run(results_dir: Path, info: dict, res, rig) -> tuple[Path, dict]:
 		w.writeheader()
 		w.writerows(res.rows)
 	write_events(run_dir / "events.csv", res.events)
+	sends = getattr(res, "sends", [])
+	if sends:
+		with (run_dir / "ble_sends.csv").open("w", newline="") as fh:
+			w = csv.writer(fh)
+			w.writerow(["posted_s", "send_start_s", "send_done_s", "heading", "speed_units"])
+			w.writerows(sends)
 	m = prey_metrics(res.rows, res.meta) if res.rows else {}
 	m["run"] = info
 	m["calibration"] = res.calibration
+	m["loop_timing"] = loop_timing(res.rows, sends)
 	if res.meta.get("ball_test"):
 		m["ball_test"] = res.meta["ball_test"]
 	(run_dir / "summary.json").write_text(json.dumps(m, indent=2, default=str))
 	return run_dir, m
+
+
+def loop_timing(rows: list[dict], sends: list) -> dict:
+	"""Camera drops, PC skips, how late frames reach the PC, and the Bluetooth sends: rate,
+	wait for the slot, and how long each send took. Why: splits the loop delay into parts."""
+	fr = [r for r in rows if r.get("new_frame") and r.get("cam_block") not in (None, "")]
+	gaps = [b["cam_block"] - a["cam_block"] - 1 for a, b in zip(fr, fr[1:]) if b["cam_block"] > a["cam_block"]]
+	skips = [b["cam_skipped"] for b in fr[1:] if b.get("cam_skipped") not in (None, "")]
+	late = [r["grab_s"] - r["cam_ts_s"] for r in rows if r.get("new_frame") and _num(r.get("grab_s")) and _num(r.get("cam_ts_s"))]
+	# Why less the smallest: the camera clock has its own zero; the quickest frame sets it.
+	late_ms = [(x - min(late)) * 1e3 for x in late] if late else []
+	# Why only the trial: warm-up and calibration send slowly and would dilute the rate.
+	if rows:
+		sends = [x for x in sends if rows[0]["t_s"] <= x[1] <= rows[-1]["t_s"]]
+	span = (rows[-1]["t_s"] - rows[0]["t_s"]) if len(rows) > 1 else 0.0
+	return {"frames_processed": len(fr), "frames_missing": sum(gaps) if fr else None,
+		"frames_skipped_by_pc": sum(skips) if skips else None,
+		"frames_lost_before_pc": (sum(gaps) - sum(skips)) if fr and skips else None,
+		"frame_late_ms": pct(late_ms) if late_ms else None,
+		"ble_sends": len(sends), "ble_sends_per_s": round(len(sends) / span, 1) if span > 0 else None,
+		"ble_wait_ms": pct([(a - p) * 1e3 for p, a, *_ in sends]) if sends else None,
+		"ble_send_ms": pct([(b - a) * 1e3 for _, a, b, *_ in sends]) if sends else None}
+
+
+def _num(v) -> bool:
+	return isinstance(v, (int, float))
 
 
 _ORDER = ["t_s", "new_frame", "ball_valid", "ball_x", "ball_y", "ball_vx", "ball_vy", "ferret_valid", "ferret_x",

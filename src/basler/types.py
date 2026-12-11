@@ -20,6 +20,12 @@ class CameraFrame:
 	ferret_x_px: float | None = None
 	ferret_y_px: float | None = None
 	grab_ok: bool = False
+	# Why: the camera's own frame number (USB3 BlockID); a jump > 1 is a frame the camera
+	# or the USB link dropped, which frame_index (counted on the PC) cannot show. -1 = unknown.
+	camera_block_id: int = -1
+	# Why: frames pylon's LatestImageOnly skipped before this one (the PC was busy); the rest
+	# of a BlockID jump is frames lost before the PC. -1 = unknown.
+	camera_skipped: int = -1
 
 
 @dataclass(frozen=True)

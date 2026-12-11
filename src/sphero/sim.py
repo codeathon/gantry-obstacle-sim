@@ -47,6 +47,7 @@ class SimulatedSphero:
 		self._pending: deque[tuple[float, float, tuple[int, int]]] = deque()
 		self._active = (0, 0)
 		self.acks: deque[tuple[float, float]] = deque(maxlen=5000)
+		self.sends: deque[tuple[float, float, float, int, int]] = deque(maxlen=20000)  # as RealSphero.sends
 		self.history: deque[tuple[float, float, float]] = deque(maxlen=4000)
 		self.led = (0, 0, 0)
 		self.connected = False
@@ -103,6 +104,7 @@ class SimulatedSphero:
 			return
 		self._sent = self._want
 		self._next_send = t + self.caps.cmd_interval_s
+		self.sends.append((self._posted if self._posted is not None else t, t, t, *self._want))
 		self._pending.append((t + self.rng.uniform(*self.latency), self._posted, self._want))
 
 	def _move(self, dt: float) -> None:

@@ -363,6 +363,7 @@ class PreySession:
 		t = r.now()
 		frame = r.tap.retrieve_frame()
 		if frame is not None:
+			self._cam_frame = frame
 			self._track(t, frame)
 		self.ball_now = self._me if t - self._seen_t <= self.o.fresh_s else None
 		f = self._ferret
@@ -470,8 +471,23 @@ class PreySession:
 		row["ball_angle_deg"] = round(_ball_angle(nose, (f.x_mm, f.y_mm), b), 1) if nose and f and b else ""
 		if b:
 			_, _, row["ball_vx"], row["ball_vy"] = self._ball_state()
+		if tk.new_frame:
+			self._camera_cols(row)
 		self._truth(row)
 		self.res.rows.append(row)
+
+	def _camera_cols(self, row: dict) -> None:
+		"""The camera's own frame number and clock, and when the PC got the frame. Why: a jump
+		in cam_block beyond cam_skipped (frames the PC skipped while busy) is a frame lost before
+		the PC; grab_s − cam_ts_s (less its
+		smallest value) is how late a frame reached the PC, the first part of the loop delay."""
+		f = getattr(self, "_cam_frame", None)
+		if f is None:
+			return
+		row["cam_block"] = f.camera_block_id if f.camera_block_id >= 0 else ""
+		row["cam_skipped"] = f.camera_skipped if f.camera_skipped >= 0 else ""
+		row["cam_ts_s"] = round(f.camera_ts_ns * 1e-9, 6) if f.camera_ts_ns else ""
+		row["grab_s"] = round(f.host_time_ns * 1e-9 - self.t0, 6) if f.host_time_ns else ""
 
 	def _truth(self, row: dict) -> None:
 		r = self.rig
@@ -541,6 +557,9 @@ class PreySession:
 		self.res.events.sort(key=lambda e: e[0])
 		self.res.caps = getattr(self, "caps", None)
 		self.res.acks = list(getattr(r.sphero, "acks", []))
+		# Why relative to t0: the same time base as t_s in recording.csv.
+		self.res.sends = [(round(p - self.t0, 4), round(a - self.t0, 4), round(b - self.t0, 4), h, v)
+			for p, a, b, h, v in getattr(r.sphero, "sends", [])]
 		if self.video is not None:
 			self.res.meta_video = self.video.close()
 		p = self.policy

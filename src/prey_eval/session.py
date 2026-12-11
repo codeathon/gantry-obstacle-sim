@@ -83,6 +83,7 @@ class SessionResult:
 	cap_log: list = field(default_factory=list)
 	limits: dict = field(default_factory=dict)
 	acks: list = field(default_factory=list)
+	sends: list = field(default_factory=list)  # BLE sends: (posted, start, done, heading, speed), s from t0
 	abort: str | None = None
 	meta: dict = field(default_factory=dict)
 

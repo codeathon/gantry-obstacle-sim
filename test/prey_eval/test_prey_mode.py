@@ -150,6 +150,11 @@ def test_prey_dry_run_end_to_end(tmp_path) -> None:
 	# (harmless ball; provoke comes to the nose and the ball pushes free when held).
 	assert m["contacts"]["n"] >= 1 and m["contacts"]["bumps"] <= m["contacts"]["n"]
 	assert m["ferret_seen_share"] > 0.9
+	# Loop timing (11 Dec 2026): camera frame numbers and every BLE send are logged.
+	lt = m["loop_timing"]
+	assert lt["frames_processed"] > 100 and lt["frames_missing"] == 0
+	assert (run_dir / "ble_sends.csv").exists() and lt["ble_sends"] > 10
+	assert lt["ble_wait_ms"]["p50"] >= 0.0
 
 
 def test_scene_tracker_splits_dark_ferret_and_bright_ball_by_brightness() -> None:
@@ -524,3 +529,29 @@ def test_front_lure_works_in_front_of_the_nose() -> None:
 	assert abs(vy) > abs(vx) and vy > 0.0  # round the near side (it is below the line: +y) to the front
 	above = _sc(200.0, 480.0, 500.0, 500.0, t=0.0)  # mirror image: round the top
 	assert p._lure_chase_cmd(above, box)[1] < 0.0
+
+
+def test_loop_timing_splits_pc_skips_from_camera_drops() -> None:
+	from prey_eval.prey_results import loop_timing
+	rows = [{"t_s": 0.1 * b, "new_frame": 1, "cam_block": b, "cam_skipped": k, "cam_ts_s": 0.005 * b, "grab_s": 0.005 * b + 0.008 + d}
+		for b, k, d in ((1, 0, 0.0), (2, 0, 0.001), (5, 1, 0.0), (6, 0, 0.002))]
+	sends = [(0.1, 0.15, 0.27, 0, 100), (0.2, 0.27, 0.39, 0, 120), (0.4, 0.4, 0.52, 0, 0)]
+	lt = loop_timing(rows, sends)
+	assert lt["frames_missing"] == 2 and lt["frames_skipped_by_pc"] == 1 and lt["frames_lost_before_pc"] == 1
+	assert lt["frame_late_ms"]["max"] == pytest.approx(2.0)
+	assert lt["ble_sends"] == 3 and lt["ble_send_ms"]["p50"] == pytest.approx(120.0)
+	assert lt["ble_wait_ms"]["max"] == pytest.approx(70.0)
+
+
+def test_pylon_frame_reads_block_id_and_skipped_count() -> None:
+	from basler.pylon_camera import _grab_int
+
+	class Grab:
+		BlockID = 42
+
+		def GetNumberOfSkippedImages(self):
+			return 3
+
+	assert _grab_int(Grab(), ("BlockID",)) == 42
+	assert _grab_int(Grab(), ("GetNumberOfSkippedImages",)) == 3
+	assert _grab_int(object(), ("BlockID",)) == -1

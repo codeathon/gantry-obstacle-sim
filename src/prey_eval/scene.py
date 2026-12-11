@@ -73,7 +73,8 @@ class SpheroSceneGrabber:
 		img = self.render(t - self.capture_s)
 		ns = int(t * 1e9)
 		return CameraFrame(frame_index=self._index, camera_ts_ns=ns, host_time_ns=ns,
-			width_px=self._fov.width_px, height_px=self._fov.height_px, pixels=img.tobytes(), grab_ok=True)
+			width_px=self._fov.width_px, height_px=self._fov.height_px, pixels=img.tobytes(), grab_ok=True,
+			camera_block_id=self._index)
 
 	def render(self, t_exposure: float):
 		g = self._fov.gsd_mm_per_px

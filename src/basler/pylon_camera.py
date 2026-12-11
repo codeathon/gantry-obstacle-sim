@@ -156,7 +156,23 @@ class PylonAceCamera:
 			height_px=h,
 			pixels=_pixels_from_grab(grab),
 			grab_ok=True,
+			camera_block_id=_grab_int(grab, ("BlockID", "GetBlockID", "ImageNumber")),
+			camera_skipped=_grab_int(grab, ("GetNumberOfSkippedImages", "NumberOfSkippedImages")),
 		)
+
+
+def _grab_int(grab: object, names: tuple[str, ...]) -> int:
+	"""First of these grab-result properties or getters that gives a number; -1 if none does
+	(fakes, older pypylon)."""
+	for name in names:
+		v = getattr(grab, name, None)
+		try:
+			v = v() if callable(v) else v
+			if v is not None:
+				return int(v)
+		except Exception:  # noqa: BLE001 — property names differ between pypylon versions
+			continue
+	return -1
 
 
 def _resulting_fps(cam: object) -> float | None:
